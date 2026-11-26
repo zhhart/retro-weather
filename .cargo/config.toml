@@ -1,0 +1,4 @@
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+# Statically link the MinGW runtime so the .exe files need no extra DLLs.
+rustflags = ["-C", "target-feature=+crt-static"]

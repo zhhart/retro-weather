@@ -1,0 +1,529 @@
+//! Visual themes: XP-style "Luna"-inspired colour schemes, Windows 95-style
+//! classic schemes, and 1990s / 2000s cable weather broadcast looks.
+
+use eframe::egui::Color32;
+
+pub type Stops = Vec<(f32, Color32)>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Style {
+    /// Glossy, rounded, gradient-heavy (XP era).
+    Xp,
+    /// Flat grey faces with 3D bevels (Windows 95 era).
+    Classic,
+    /// TV weather broadcast: deep blue glass, gold headers, shadowed text.
+    Broadcast,
+    /// Translucent glass frames, soft light gradients (Vista / 7 era).
+    Aero,
+}
+
+/// Human-readable name for a theme group id.
+pub fn group_label(group: &str) -> &'static str {
+    match group {
+        "XP" => "Windows XP style",
+        "Aero" => "Windows Vista / 7 style",
+        "Classic" => "Windows 95 style",
+        _ => "TV weather broadcast style",
+    }
+}
+
+#[derive(Clone)]
+pub struct Theme {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub group: &'static str,
+    pub style: Style,
+
+    // Window chrome
+    pub title: Stops,
+    pub title_text: Color32,
+    pub frame: Color32,
+
+    // Surfaces
+    pub body: Stops,
+    pub toolbar: Stops,
+    pub pane: Stops,
+    pub group_head: Stops,
+    pub group_head_text: Color32,
+    pub group_body: Stops,
+    pub group_border: Color32,
+    pub page: Stops,
+    pub page_border: Color32,
+    pub card: Stops,
+    pub card_border: Color32,
+
+    // Text
+    pub text: Color32,
+    pub dim: Color32,
+    pub accent: Color32,
+    pub warm: Color32,
+    pub cool: Color32,
+    pub shadow: Option<Color32>,
+    pub pane_text: Color32,
+    pub pane_dim: Color32,
+
+    // Lists
+    pub header_row: Stops,
+    pub header_text: Color32,
+    pub row_alt: Color32,
+    pub hover: Color32,
+    pub hover_text: Color32,
+
+    // Buttons
+    pub button: Stops,
+    pub button_border: Color32,
+    pub button_text: Color32,
+    pub go: Stops,
+    pub go_border: Color32,
+    pub go_text: Color32,
+    pub hot: Color32,
+
+    // Tabs
+    pub tab: Stops,
+    pub tab_sel: Stops,
+    pub tab_text: Color32,
+    pub tab_sel_text: Color32,
+    pub tab_border: Color32,
+    pub tab_hot: Color32,
+
+    // Status bar / ticker
+    pub status: Stops,
+    pub status_text: Color32,
+    pub ticker: bool,
+    pub ticker_bg: Stops,
+    pub ticker_text: Color32,
+    pub ticker_label: Stops,
+
+    // Classic 3D bevel palette
+    pub face: Color32,
+    pub hi: Color32,
+    pub light: Color32,
+    pub shade: Color32,
+    pub dark: Color32,
+
+    pub progress: Color32,
+    pub chart_line: Color32,
+    pub chart_fill: Color32,
+}
+
+impl Theme {
+    /// Middle colour of the title bar gradient (works for any number of stops).
+    pub fn title_mid(&self) -> Color32 {
+        self.title[self.title.len() / 2].1
+    }
+}
+
+pub const fn hex(v: u32) -> Color32 {
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+pub fn rgba(v: u32, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied((v >> 16) as u8, (v >> 8) as u8, v as u8, a)
+}
+fn flat(c: Color32) -> Stops {
+    vec![(0.0, c), (1.0, c)]
+}
+fn two(a: u32, b: u32) -> Stops {
+    vec![(0.0, hex(a)), (1.0, hex(b))]
+}
+
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    // Colours are premultiplied, so a straight lerp of all channels is correct.
+    Color32::from_rgba_premultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
+}
+
+/// Palette for one XP colour scheme.
+struct XpPalette {
+    id: &'static str,
+    name: &'static str,
+    title: [u32; 5],
+    title_text: u32,
+    frame: u32,
+    pane: (u32, u32),
+    group_head_end: u32,
+    group_head_text: u32,
+    group_body: u32,
+    accent: u32,
+    card_end: u32,
+    card_border: u32,
+    chart: u32,
+}
+
+fn xp(p: XpPalette) -> Theme {
+    let t = p.title;
+    Theme {
+        id: p.id,
+        name: p.name,
+        group: "XP",
+        style: Style::Xp,
+        title: vec![
+            (0.0, hex(t[0])),
+            (0.09, hex(t[1])),
+            (0.45, hex(t[2])),
+            (0.88, hex(t[3])),
+            (1.0, hex(t[4])),
+        ],
+        title_text: hex(p.title_text),
+        frame: hex(p.frame),
+        body: flat(hex(0xECE9D8)),
+        toolbar: vec![(0.0, hex(0xFAF9F4)), (0.6, hex(0xF1EFE2)), (1.0, hex(0xE3E0CF))],
+        pane: two(p.pane.0, p.pane.1),
+        group_head: two(0xFFFFFF, p.group_head_end),
+        group_head_text: hex(p.group_head_text),
+        group_body: flat(hex(p.group_body)),
+        group_border: hex(0xFFFFFF),
+        page: vec![(0.0, hex(0xFCFCFE)), (1.0, hex(0xF4F3EE))],
+        page_border: hex(0x919B9C),
+        card: two(0xFFFFFF, p.card_end),
+        card_border: hex(p.card_border),
+        text: hex(0x000000),
+        dim: hex(0x5A5A5A),
+        accent: hex(p.accent),
+        warm: hex(0xC2410C),
+        cool: hex(0x1D4ED8),
+        shadow: None,
+        pane_text: hex(0x1A1A1A),
+        pane_dim: hex(0x4A4A4A),
+        header_row: vec![(0.0, hex(0xFFFFFF)), (0.85, hex(0xEBEAE2)), (1.0, hex(0xD6D2C2))],
+        header_text: hex(0x000000),
+        row_alt: hex(0xF4F6FB),
+        hover: hex(0x316AC5),
+        hover_text: hex(0xFFFFFF),
+        button: vec![(0.0, hex(0xFFFFFF)), (0.55, hex(0xF3F2EC)), (0.9, hex(0xE2DED3)), (1.0, hex(0xD6D0C5))],
+        button_border: hex(0x003C74),
+        button_text: hex(0x000000),
+        go: vec![(0.0, hex(0xB6E6A6)), (0.45, hex(0x5DBE4D)), (1.0, hex(0x2E8B2E))],
+        go_border: hex(0x24692A),
+        go_text: hex(0xFFFFFF),
+        hot: hex(0xF8B330),
+        tab: vec![(0.0, hex(0xFFFFFF)), (1.0, hex(0xECEBE5))],
+        tab_sel: flat(hex(0xFCFCFE)),
+        tab_text: hex(0x000000),
+        tab_sel_text: hex(0x000000),
+        tab_border: hex(0x919B9C),
+        tab_hot: hex(0xFFC83C),
+        status: vec![(0.0, hex(0xF1EFE2)), (1.0, hex(0xE3E0CF))],
+        status_text: hex(0x000000),
+        ticker: false,
+        ticker_bg: flat(hex(0x000000)),
+        ticker_text: hex(0xFFFFFF),
+        ticker_label: flat(hex(0x000000)),
+        face: hex(0xECE9D8),
+        hi: hex(0xFFFFFF),
+        light: hex(0xF1EFE2),
+        shade: hex(0xACA899),
+        dark: hex(0x716F64),
+        progress: hex(0x2EB82E),
+        chart_line: hex(p.chart),
+        chart_fill: rgba(p.chart, 70),
+    }
+}
+
+/// Windows 95-style scheme from a face colour, title colour and accent.
+fn classic(id: &'static str, name: &'static str, face: u32, title: u32, title_text: u32, accent: u32) -> Theme {
+    let f = hex(face);
+    let white = hex(0xFFFFFF);
+    let black = hex(0x000000);
+    let hi = if face == 0xC0C0C0 { white } else { mix(f, white, 0.7) };
+    let light = if face == 0xC0C0C0 { hex(0xDFDFDF) } else { mix(f, white, 0.35) };
+    let shade = if face == 0xC0C0C0 { hex(0x808080) } else { mix(f, black, 0.42) };
+    Theme {
+        id,
+        name,
+        group: "Classic",
+        style: Style::Classic,
+        title: flat(hex(title)),
+        title_text: hex(title_text),
+        frame: f,
+        body: flat(f),
+        toolbar: flat(f),
+        pane: flat(f),
+        group_head: flat(f),
+        group_head_text: black,
+        group_body: flat(f),
+        group_border: shade,
+        page: flat(f),
+        page_border: shade,
+        card: flat(white),
+        card_border: shade,
+        text: black,
+        dim: hex(0x404040),
+        accent: hex(accent),
+        warm: hex(0x800000),
+        cool: hex(0x000080),
+        shadow: None,
+        pane_text: black,
+        pane_dim: hex(0x404040),
+        header_row: flat(f),
+        header_text: black,
+        row_alt: hex(0xF2F2F2),
+        hover: hex(title),
+        hover_text: hex(title_text),
+        button: flat(f),
+        button_border: black,
+        button_text: black,
+        go: flat(f),
+        go_border: black,
+        go_text: black,
+        hot: black,
+        tab: flat(f),
+        tab_sel: flat(f),
+        tab_text: black,
+        tab_sel_text: black,
+        tab_border: shade,
+        tab_hot: black,
+        status: flat(f),
+        status_text: black,
+        ticker: false,
+        ticker_bg: flat(black),
+        ticker_text: white,
+        ticker_label: flat(black),
+        face: f,
+        hi,
+        light,
+        shade,
+        dark: black,
+        progress: hex(title),
+        chart_line: hex(accent),
+        chart_fill: rgba(accent, 60),
+    }
+}
+
+/// Cable weather broadcast look.
+/// Vista / 7 "Aero" look with a translucent glass colour.
+fn aero(id: &'static str, name: &'static str, glass: u32, glass_dark: u32, bright: f32) -> Theme {
+    let g = hex(glass);
+    let gd = hex(glass_dark);
+    let white = hex(0xFFFFFF);
+    let a = |c: Color32, alpha: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha);
+    let two_tone = |a0: u32, a1: u32, b0: u32, b1: u32| vec![(0.0, hex(a0)), (0.5, hex(a1)), (0.5, hex(b0)), (1.0, hex(b1))];
+    Theme {
+        id,
+        name,
+        group: "Aero",
+        style: Style::Aero,
+        title: vec![(0.0, a(mix(g, white, bright), 225)), (0.45, a(mix(g, white, bright * 0.35), 212)), (1.0, a(gd, 218))],
+        title_text: hex(0x000000),
+        frame: a(g, 215),
+        body: vec![(0.0, hex(0xF7FAFE)), (1.0, hex(0xEDF2F9))],
+        toolbar: vec![(0.0, hex(0xFBFCFE)), (0.48, hex(0xEDF2F9)), (0.5, hex(0xE2EAF4)), (1.0, hex(0xD6E1EF))],
+        pane: vec![(0.0, hex(0xF5F9FE)), (1.0, hex(0xE4ECF7))],
+        group_head: vec![(0.0, hex(0xFFFFFF)), (1.0, hex(0xEEF4FB))],
+        group_head_text: hex(0x1E395B),
+        group_body: flat(hex(0xFFFFFF)),
+        group_border: hex(0xD2DDEA),
+        page: vec![(0.0, hex(0xFFFFFF)), (1.0, hex(0xF7FAFD))],
+        page_border: hex(0x898C95),
+        card: vec![(0.0, hex(0xFFFFFF)), (1.0, hex(0xECF3FC))],
+        card_border: hex(0xBCD0EA),
+        text: hex(0x000000),
+        dim: hex(0x5A6779),
+        accent: hex(0x1E5AA8),
+        warm: hex(0xC2410C),
+        cool: hex(0x1D4ED8),
+        shadow: None,
+        pane_text: hex(0x1E2A3A),
+        pane_dim: hex(0x5A6779),
+        header_row: vec![(0.0, hex(0xFFFFFF)), (1.0, hex(0xF0F3F7))],
+        header_text: hex(0x4C607A),
+        row_alt: hex(0xF8FAFD),
+        hover: hex(0xDCECFC),
+        hover_text: hex(0x000000),
+        button: two_tone(0xF2F2F2, 0xEBEBEB, 0xDDDDDD, 0xCFCFCF),
+        button_border: hex(0x707070),
+        button_text: hex(0x000000),
+        go: two_tone(0xA9D3FA, 0x63A2E6, 0x2F74CF, 0x1E5AA8),
+        go_border: hex(0x1A4A8A),
+        go_text: hex(0xFFFFFF),
+        hot: hex(0x3C7FB1),
+        tab: two_tone(0xF2F2F2, 0xEBEBEB, 0xDDDDDD, 0xCFCFCF),
+        tab_sel: flat(hex(0xFFFFFF)),
+        tab_text: hex(0x000000),
+        tab_sel_text: hex(0x000000),
+        tab_border: hex(0x898C95),
+        tab_hot: hex(0xA7D9F5),
+        status: vec![(0.0, hex(0xF5F8FC)), (1.0, hex(0xE1E9F3))],
+        status_text: hex(0x1E2A3A),
+        ticker: false,
+        ticker_bg: flat(hex(0x000000)),
+        ticker_text: white,
+        ticker_label: flat(hex(0x000000)),
+        face: hex(0xF0F0F0),
+        hi: hex(0xFFFFFF),
+        light: hex(0xF4F4F4),
+        shade: hex(0xA0A0A0),
+        dark: hex(0x6D6D6D),
+        progress: hex(0x06B025),
+        chart_line: hex(0x1E78D7),
+        chart_fill: rgba(0x1E78D7, 60),
+    }
+}
+
+struct CastPalette {
+    id: &'static str,
+    name: &'static str,
+    bg: [u32; 3],
+    panel: (u32, u32),
+    panel_border: u32,
+    head: [u32; 3],
+    head_text: u32,
+    text: u32,
+    accent: u32,
+    title: [u32; 3],
+    ticker: (u32, u32),
+    ticker_text: u32,
+}
+
+fn broadcast(p: CastPalette) -> Theme {
+    let white = hex(0xFFFFFF);
+    let head = vec![(0.0, hex(p.head[0])), (0.5, hex(p.head[1])), (1.0, hex(p.head[2]))];
+    let panel = vec![(0.0, rgba(p.panel.0, 235)), (1.0, rgba(p.panel.1, 235))];
+    Theme {
+        id: p.id,
+        name: p.name,
+        group: "Broadcast",
+        style: Style::Broadcast,
+        title: vec![(0.0, hex(p.title[0])), (0.5, hex(p.title[1])), (1.0, hex(p.title[2]))],
+        title_text: white,
+        frame: hex(p.title[2]),
+        body: vec![(0.0, hex(p.bg[0])), (0.55, hex(p.bg[1])), (1.0, hex(p.bg[2]))],
+        toolbar: vec![(0.0, rgba(0x000000, 90)), (1.0, rgba(0x000000, 40))],
+        pane: vec![(0.0, rgba(0x000000, 0)), (1.0, rgba(0x000000, 0))],
+        group_head: head.clone(),
+        group_head_text: hex(p.head_text),
+        group_body: panel.clone(),
+        group_border: hex(p.panel_border),
+        page: panel.clone(),
+        page_border: hex(p.panel_border),
+        card: vec![(0.0, rgba(p.panel.0, 200)), (1.0, rgba(p.panel.1, 220))],
+        card_border: hex(p.panel_border),
+        text: hex(p.text),
+        dim: mix(hex(p.text), hex(p.panel.0), 0.35),
+        accent: hex(p.accent),
+        warm: hex(p.accent),
+        cool: hex(0xA9D4FF),
+        shadow: Some(rgba(0x000000, 200)),
+        pane_text: hex(p.text),
+        pane_dim: mix(hex(p.text), hex(p.panel.0), 0.3),
+        header_row: head.clone(),
+        header_text: hex(p.head_text),
+        row_alt: rgba(0xFFFFFF, 18),
+        hover: rgba(0xFFFFFF, 50),
+        hover_text: white,
+        button: vec![(0.0, hex(0x7FA6F5)), (0.5, hex(0x3D68D8)), (1.0, hex(0x1D3F9E))],
+        button_border: hex(0x0B1F5C),
+        button_text: white,
+        go: head.clone(),
+        go_border: hex(0x7A3A00),
+        go_text: hex(p.head_text),
+        hot: hex(p.accent),
+        tab: vec![(0.0, hex(0x5B82E0)), (1.0, hex(0x1F3C99))],
+        tab_sel: head,
+        tab_text: white,
+        tab_sel_text: hex(p.head_text),
+        tab_border: hex(0x0B1F5C),
+        tab_hot: hex(p.accent),
+        status: vec![(0.0, hex(p.ticker.0)), (1.0, hex(p.ticker.1))],
+        status_text: hex(p.ticker_text),
+        ticker: true,
+        ticker_bg: vec![(0.0, hex(p.ticker.0)), (1.0, hex(p.ticker.1))],
+        ticker_text: hex(p.ticker_text),
+        ticker_label: vec![(0.0, hex(p.head[0])), (1.0, hex(p.head[2]))],
+        face: hex(p.panel.0),
+        hi: hex(p.panel_border),
+        light: hex(p.panel.0),
+        shade: hex(p.panel.1),
+        dark: hex(0x000000),
+        progress: hex(p.accent),
+        chart_line: hex(p.accent),
+        chart_fill: rgba(p.accent, 70),
+    }
+}
+
+pub fn all() -> Vec<Theme> {
+    vec![
+        xp(XpPalette {
+            id: "xp-blue",
+            name: "XP Blue",
+            title: [0x3C8DF8, 0x0B63EF, 0x0058E8, 0x004CDA, 0x0039B3],
+            title_text: 0xFFFFFF,
+            frame: 0x0831D9,
+            pane: (0x7BA2E7, 0x6375D6),
+            group_head_end: 0xC6D3F7,
+            group_head_text: 0x215DC6,
+            group_body: 0xD6DFF7,
+            accent: 0x215DC6,
+            card_end: 0xE3EBFA,
+            card_border: 0x9DB5E8,
+            chart: 0x2B6BD8,
+        }),
+        xp(XpPalette {
+            id: "xp-olive",
+            name: "XP Olive Green",
+            title: [0xCBDBA4, 0xA9BE80, 0x97AD72, 0x83995D, 0x6B8248],
+            title_text: 0xFFFFFF,
+            frame: 0x8BA169,
+            pane: (0xCCD9AD, 0xA5BD84),
+            group_head_end: 0xE0E7B8,
+            group_head_text: 0x56662D,
+            group_body: 0xF6F6EC,
+            accent: 0x56662D,
+            card_end: 0xEEF2DC,
+            card_border: 0xB5C48E,
+            chart: 0x6B8E23,
+        }),
+        xp(XpPalette {
+            id: "xp-silver",
+            name: "XP Silver",
+            title: [0xFFFFFF, 0xE6E5EE, 0xCCCBDC, 0xB2B1C6, 0x9897AE],
+            title_text: 0x1A1A2A,
+            frame: 0xA5A4BD,
+            pane: (0xDCDCE8, 0xB4B3C8),
+            group_head_end: 0xD6D6E4,
+            group_head_text: 0x3F3D58,
+            group_body: 0xF0F0F6,
+            accent: 0x4C4B68,
+            card_end: 0xE8E8F0,
+            card_border: 0xAEADC4,
+            chart: 0x5B5A80,
+        }),
+        aero("aero-sky", "Aero Sky", 0x7DB3E8, 0x4A86C5, 0.55),
+        aero("aero-twilight", "Aero Twilight", 0x2E5A93, 0x142E55, 0.18),
+        aero("aero-leaf", "Aero Leaf", 0x76B870, 0x3A8436, 0.4),
+        classic("w95-standard", "Classic 95 Standard", 0xC0C0C0, 0x000080, 0xFFFFFF, 0x000080),
+        classic("w95-teal", "Classic 95 Teal", 0xC0C0C0, 0x008080, 0xFFFFFF, 0x008080),
+        classic("w95-desert", "Classic 95 Desert", 0xD5CCBB, 0x008080, 0xFFFFFF, 0x006666),
+        classic("w95-eggplant", "Classic 95 Eggplant", 0x90B0A8, 0x400040, 0xFFFFFF, 0x400040),
+        classic("w95-brick", "Classic 95 Brick", 0xC2BFA5, 0x800000, 0xFFFFFF, 0x800000),
+        classic("w95-rose", "Classic 95 Rose", 0xCFAFB7, 0x9F6070, 0xFFFFFF, 0x7A3E4E),
+        classic("w95-spruce", "Classic 95 Spruce", 0xA0BFA0, 0x2F5F2F, 0xFFFFFF, 0x2F5F2F),
+        broadcast(CastPalette {
+            id: "cast-2000s",
+            name: "Local Forecast 2000s",
+            bg: [0x0A1A55, 0x1C3F9E, 0x2E62CC],
+            panel: (0x2D5BC9, 0x122C78),
+            panel_border: 0x86A8F0,
+            head: [0xFFCB5C, 0xF79A1E, 0xD96A00],
+            head_text: 0xFFFFFF,
+            text: 0xFFFFFF,
+            accent: 0xFFE45C,
+            title: [0x2A4FA8, 0x142F7A, 0x0A1A55],
+            ticker: (0x0A1747, 0x050C2A),
+            ticker_text: 0xFFFFFF,
+        }),
+        broadcast(CastPalette {
+            id: "cast-90s",
+            name: "Local Forecast 90s",
+            bg: [0x1B1464, 0x2A2486, 0x3B2F9E],
+            panel: (0x3A35A8, 0x201B6E),
+            panel_border: 0xC7B6FF,
+            head: [0xF27A2E, 0xD5501A, 0xA5340C],
+            head_text: 0xFFFF66,
+            text: 0xFFFFFF,
+            accent: 0xFFFF66,
+            title: [0x4A3BB5, 0x2A2486, 0x14105A],
+            ticker: (0x0C0A3A, 0x06051F),
+            ticker_text: 0xFFFF66,
+        }),
+    ]
+}

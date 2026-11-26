@@ -1,0 +1,382 @@
+//! HTTP clients for the open data sources used by the app.
+//!
+//! * Open-Meteo forecast API  - blends national weather service models
+//!   (NOAA GFS/HRRR, ECMWF IFS, DWD ICON, Meteo-France, JMA, GEM, ...) and
+//!   picks the best model for the location ("best_match").
+//! * Open-Meteo geocoding API - GeoNames based place and postal code search.
+//! * Open-Meteo air quality   - CAMS (Copernicus Atmosphere Monitoring Service).
+//! * NOAA / National Weather Service alerts API (US locations).
+
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::time::Duration;
+
+const USER_AGENT: &str = concat!(
+    "weather-cli/",
+    env!("CARGO_PKG_VERSION"),
+    " (open-source terminal weather app)"
+);
+
+pub type Num = Option<f64>;
+
+#[derive(Clone)]
+pub struct Client {
+    agent: ureq::Agent,
+}
+
+impl Client {
+    pub fn new() -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout(Duration::from_secs(20))
+            .user_agent(USER_AGENT)
+            .try_proxy_from_env(true)
+            .build();
+        Client { agent }
+    }
+
+    fn get_text(&self, url: &str, query: &[(&str, String)], accept: &str) -> Result<String, String> {
+        // Retry transient transport failures (DNS hiccups, resets) and 5xx/429.
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let mut req = self.agent.get(url).set("Accept", accept);
+            for (k, v) in query {
+                req = req.query(k, v);
+            }
+            let retryable = match req.call() {
+                Ok(resp) => {
+                    return resp
+                        .into_string()
+                        .map_err(|e| format!("failed reading response from {url}: {e}"))
+                }
+                Err(ureq::Error::Status(code, resp)) => {
+                    let body = resp.into_string().unwrap_or_default();
+                    let reason = serde_json::from_str::<serde_json::Value>(&body)
+                        .ok()
+                        .and_then(|v| {
+                            v.get("reason")
+                                .or_else(|| v.get("detail"))
+                                .and_then(|r| r.as_str().map(str::to_owned))
+                        })
+                        .unwrap_or(body);
+                    let msg = format!("{url} returned HTTP {code}: {}", reason.trim());
+                    if code != 429 && code < 500 {
+                        return Err(msg);
+                    }
+                    msg
+                }
+                Err(e) => format!("network error contacting {url}: {e}"),
+            };
+            if attempt >= 3 {
+                return Err(retryable);
+            }
+            std::thread::sleep(Duration::from_millis(400 * attempt));
+        }
+    }
+
+    pub fn geocode(&self, name: &str, count: u32) -> Result<Vec<Place>, String> {
+        let q = [
+            ("name", name.to_string()),
+            ("count", count.to_string()),
+            ("language", "en".into()),
+            ("format", "json".into()),
+        ];
+        let text = self.get_text(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            &q,
+            "application/json",
+        )?;
+        let r: GeoResponse =
+            serde_json::from_str(&text).map_err(|e| format!("bad geocoding response: {e}"))?;
+        Ok(r.results.unwrap_or_default())
+    }
+
+    /// Returns the parsed forecast and the raw JSON text.
+    pub fn forecast(&self, lat: f64, lon: f64, imperial: bool, days: u32) -> Result<(Forecast, String), String> {
+        let mut q = vec![
+            ("latitude", format!("{lat:.4}")),
+            ("longitude", format!("{lon:.4}")),
+            ("timezone", "auto".into()),
+            ("forecast_days", days.clamp(1, 16).to_string()),
+            (
+                "current",
+                "temperature_2m,relative_humidity_2m,apparent_temperature,dew_point_2m,is_day,\
+                 precipitation,rain,showers,snowfall,weather_code,cloud_cover,pressure_msl,\
+                 wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility,uv_index"
+                    .into(),
+            ),
+            (
+                "hourly",
+                "temperature_2m,apparent_temperature,relative_humidity_2m,precipitation_probability,\
+                 precipitation,snowfall,weather_code,wind_speed_10m,wind_direction_10m,\
+                 wind_gusts_10m,uv_index,is_day"
+                    .into(),
+            ),
+            (
+                "daily",
+                "weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,\
+                 apparent_temperature_min,sunrise,sunset,daylight_duration,uv_index_max,\
+                 precipitation_sum,snowfall_sum,precipitation_hours,precipitation_probability_max,\
+                 wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant"
+                    .into(),
+            ),
+        ];
+        if imperial {
+            q.push(("temperature_unit", "fahrenheit".into()));
+            q.push(("wind_speed_unit", "mph".into()));
+            q.push(("precipitation_unit", "inch".into()));
+        } else {
+            q.push(("wind_speed_unit", "kmh".into()));
+        }
+        let text = self.get_text("https://api.open-meteo.com/v1/forecast", &q, "application/json")?;
+        let f: Forecast =
+            serde_json::from_str(&text).map_err(|e| format!("bad forecast response: {e}"))?;
+        Ok((f, text))
+    }
+
+    pub fn air_quality(&self, lat: f64, lon: f64) -> Result<(AirQuality, String), String> {
+        let q = [
+            ("latitude", format!("{lat:.4}")),
+            ("longitude", format!("{lon:.4}")),
+            ("timezone", "auto".into()),
+            ("forecast_days", "2".into()),
+            (
+                "current",
+                "us_aqi,european_aqi,pm2_5,pm10,ozone,nitrogen_dioxide,sulphur_dioxide,\
+                 carbon_monoxide,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,\
+                 olive_pollen,ragweed_pollen"
+                    .into(),
+            ),
+            ("hourly", "us_aqi,european_aqi".into()),
+        ];
+        let text = self.get_text(
+            "https://air-quality-api.open-meteo.com/v1/air-quality",
+            &q,
+            "application/json",
+        )?;
+        let a: AirQuality =
+            serde_json::from_str(&text).map_err(|e| format!("bad air quality response: {e}"))?;
+        Ok((a, text))
+    }
+
+    /// Active NWS alerts for a point. Only meaningful for US territory.
+    pub fn nws_alerts(&self, lat: f64, lon: f64) -> Result<(Vec<Alert>, String), String> {
+        let q = [("point", format!("{lat:.4},{lon:.4}"))];
+        let text = self.get_text(
+            "https://api.weather.gov/alerts/active",
+            &q,
+            "application/geo+json",
+        )?;
+        let r: AlertResponse =
+            serde_json::from_str(&text).map_err(|e| format!("bad NWS alert response: {e}"))?;
+        Ok((r.features.into_iter().map(|f| f.properties).collect(), text))
+    }
+}
+
+// ---------------------------------------------------------------- geocoding
+
+#[derive(Deserialize)]
+struct GeoResponse {
+    results: Option<Vec<Place>>,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+pub struct Place {
+    pub name: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub country: Option<String>,
+    pub country_code: Option<String>,
+    pub admin1: Option<String>,
+    pub admin2: Option<String>,
+    pub timezone: Option<String>,
+    pub population: Option<u64>,
+}
+
+impl Place {
+    pub fn display_name(&self) -> String {
+        let mut parts = vec![self.name.clone()];
+        if let Some(a) = self.admin1.as_ref().filter(|a| **a != self.name) {
+            parts.push(a.clone());
+        }
+        if let Some(c) = &self.country {
+            parts.push(c.clone());
+        }
+        parts.join(", ")
+    }
+}
+
+// ----------------------------------------------------------------- forecast
+
+#[derive(Deserialize, Debug)]
+pub struct Forecast {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub elevation: Option<f64>,
+    pub timezone: String,
+    pub timezone_abbreviation: Option<String>,
+    #[serde(default)]
+    pub utc_offset_seconds: i64,
+    #[serde(default)]
+    pub current_units: HashMap<String, String>,
+    pub current: Current,
+    #[serde(default)]
+    pub hourly: Hourly,
+    #[serde(default)]
+    pub daily: Daily,
+}
+
+impl Forecast {
+    /// Index of the first hourly slot at or after the current observation hour.
+    pub fn hourly_start(&self) -> usize {
+        let key = self.current.time.get(0..13).unwrap_or("");
+        self.hourly
+            .time
+            .iter()
+            .position(|t| t.get(0..13).map(|h| h >= key).unwrap_or(false))
+            .unwrap_or(0)
+    }
+
+    /// Index of today's entry in the daily series.
+    pub fn today_index(&self) -> usize {
+        let d = self.current.time.get(0..10).unwrap_or("");
+        self.daily.time.iter().position(|t| t == d).unwrap_or(0)
+    }
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Current {
+    pub time: String,
+    pub temperature_2m: Num,
+    pub relative_humidity_2m: Num,
+    pub apparent_temperature: Num,
+    pub dew_point_2m: Num,
+    pub is_day: Num,
+    pub precipitation: Num,
+    pub rain: Num,
+    pub showers: Num,
+    pub snowfall: Num,
+    pub weather_code: Num,
+    pub cloud_cover: Num,
+    pub pressure_msl: Num,
+    pub wind_speed_10m: Num,
+    pub wind_direction_10m: Num,
+    pub wind_gusts_10m: Num,
+    pub visibility: Num,
+    pub uv_index: Num,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Hourly {
+    pub time: Vec<String>,
+    pub temperature_2m: Vec<Num>,
+    pub apparent_temperature: Vec<Num>,
+    pub relative_humidity_2m: Vec<Num>,
+    pub precipitation_probability: Vec<Num>,
+    pub precipitation: Vec<Num>,
+    pub snowfall: Vec<Num>,
+    pub weather_code: Vec<Num>,
+    pub wind_speed_10m: Vec<Num>,
+    pub wind_direction_10m: Vec<Num>,
+    pub wind_gusts_10m: Vec<Num>,
+    pub uv_index: Vec<Num>,
+    pub is_day: Vec<Num>,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct Daily {
+    pub time: Vec<String>,
+    pub weather_code: Vec<Num>,
+    pub temperature_2m_max: Vec<Num>,
+    pub temperature_2m_min: Vec<Num>,
+    pub apparent_temperature_max: Vec<Num>,
+    pub apparent_temperature_min: Vec<Num>,
+    pub sunrise: Vec<Option<String>>,
+    pub sunset: Vec<Option<String>>,
+    pub daylight_duration: Vec<Num>,
+    pub uv_index_max: Vec<Num>,
+    pub precipitation_sum: Vec<Num>,
+    pub snowfall_sum: Vec<Num>,
+    pub precipitation_hours: Vec<Num>,
+    pub precipitation_probability_max: Vec<Num>,
+    pub wind_speed_10m_max: Vec<Num>,
+    pub wind_gusts_10m_max: Vec<Num>,
+    pub wind_direction_10m_dominant: Vec<Num>,
+}
+
+/// Safe indexed access into an API series (missing index or null -> None).
+pub fn at(v: &[Num], i: usize) -> Num {
+    v.get(i).copied().flatten()
+}
+
+// -------------------------------------------------------------- air quality
+
+#[derive(Deserialize, Debug)]
+pub struct AirQuality {
+    #[serde(default)]
+    pub current_units: HashMap<String, String>,
+    #[serde(default)]
+    pub current: AirCurrent,
+    #[serde(default)]
+    pub hourly: AirHourly,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct AirCurrent {
+    pub time: String,
+    pub us_aqi: Num,
+    pub european_aqi: Num,
+    pub pm2_5: Num,
+    pub pm10: Num,
+    pub ozone: Num,
+    pub nitrogen_dioxide: Num,
+    pub sulphur_dioxide: Num,
+    pub carbon_monoxide: Num,
+    pub alder_pollen: Num,
+    pub birch_pollen: Num,
+    pub grass_pollen: Num,
+    pub mugwort_pollen: Num,
+    pub olive_pollen: Num,
+    pub ragweed_pollen: Num,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct AirHourly {
+    pub time: Vec<String>,
+    pub us_aqi: Vec<Num>,
+    pub european_aqi: Vec<Num>,
+}
+
+// ------------------------------------------------------------------- alerts
+
+#[derive(Deserialize)]
+struct AlertResponse {
+    #[serde(default)]
+    features: Vec<AlertFeature>,
+}
+
+#[derive(Deserialize)]
+struct AlertFeature {
+    properties: Alert,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Alert {
+    pub id: Option<String>,
+    pub event: String,
+    pub severity: Option<String>,
+    pub headline: Option<String>,
+    pub description: Option<String>,
+    pub instruction: Option<String>,
+    pub expires: Option<String>,
+    pub ends: Option<String>,
+    pub area_desc: Option<String>,
+    pub sender_name: Option<String>,
+}

@@ -1,0 +1,891 @@
+//! Hand-painted skeuomorphic primitives: gradients, bevels, glossy buttons,
+//! tabs, group boxes, progress bars and vector weather icons.
+
+use crate::theme::{hex, mix, rgba, Style, Theme};
+pub use crate::icons::{
+    draw_icon, error_icon, gauge, glossy_disc, info_icon, moon_phase_icon, star, warning_icon, weather_icon, wind_arrow, Icon,
+};
+use eframe::egui::{
+    self, epaint::Mesh, Align2, Color32, CornerRadius, FontFamily, FontId, Id, Painter, Pos2,
+    Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+};
+use std::f32::consts::PI;
+
+pub fn font(size: f32, bold: bool) -> FontId {
+    if bold {
+        FontId::new(size, FontFamily::Name("bold".into()))
+    } else {
+        FontId::new(size, FontFamily::Proportional)
+    }
+}
+
+pub fn st(w: f32, c: Color32) -> Stroke {
+    Stroke::new(w, c)
+}
+
+/// Windows 7 hot-tracking (hover) and pressed button gradients.
+pub fn aero_hot() -> Vec<(f32, Color32)> {
+    vec![(0.0, hex(0xEAF6FD)), (0.5, hex(0xD9F0FC)), (0.5, hex(0xBEE6FD)), (1.0, hex(0xA7D9F5))]
+}
+fn aero_pressed() -> Vec<(f32, Color32)> {
+    vec![(0.0, hex(0xE5F4FC)), (0.5, hex(0xC4E5F6)), (0.5, hex(0x98D1EF)), (1.0, hex(0x68B3DB))]
+}
+
+pub fn cr(r: f32) -> CornerRadius {
+    CornerRadius::same(r.clamp(0.0, 255.0) as u8)
+}
+
+fn sample(stops: &[(f32, Color32)], t: f32) -> Color32 {
+    if stops.is_empty() {
+        return Color32::TRANSPARENT;
+    }
+    if t <= stops[0].0 {
+        return stops[0].1;
+    }
+    for w in stops.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if t <= b.0 {
+            let span = (b.0 - a.0).max(1e-6);
+            return mix(a.1, b.1, (t - a.0) / span);
+        }
+    }
+    stops[stops.len() - 1].1
+}
+
+fn corner_inset(r: f32, d: f32) -> f32 {
+    if r <= 0.0 || d >= r {
+        0.0
+    } else {
+        let k = r - d;
+        r - (r * r - k * k).max(0.0).sqrt()
+    }
+}
+
+/// Vertical multi-stop gradient with per-corner rounding [tl, tr, br, bl].
+pub fn vgrad(p: &Painter, rect: Rect, r: [f32; 4], stops: &[(f32, Color32)]) {
+    let h = rect.height();
+    if h <= 0.0 || rect.width() <= 0.0 {
+        return;
+    }
+    let r: [f32; 4] = r.map(|x| x.min(h / 2.0).min(rect.width() / 2.0));
+    let mut ys: Vec<f32> = Vec::new();
+    let rt = r[0].max(r[1]);
+    let rb = r[2].max(r[3]);
+    let steps = |rad: f32| (rad.ceil() as usize).max(1);
+    for i in 0..=steps(rt) {
+        ys.push(rect.top() + rt * i as f32 / steps(rt) as f32);
+    }
+    for i in 0..=steps(rb) {
+        ys.push(rect.bottom() - rb * i as f32 / steps(rb) as f32);
+    }
+    for &(t, _) in stops {
+        ys.push(rect.top() + t.clamp(0.0, 1.0) * h);
+    }
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    ys.dedup_by(|a, b| (*a - *b).abs() < 0.25);
+
+    let mut mesh = Mesh::default();
+    for (i, &y) in ys.iter().enumerate() {
+        let dt = y - rect.top();
+        let db = rect.bottom() - y;
+        let l = corner_inset(r[0], dt).max(corner_inset(r[3], db));
+        let rr = corner_inset(r[1], dt).max(corner_inset(r[2], db));
+        let c = sample(stops, dt / h);
+        mesh.colored_vertex(Pos2::new(rect.left() + l, y), c);
+        mesh.colored_vertex(Pos2::new(rect.right() - rr, y), c);
+        if i > 0 {
+            let b = (i as u32) * 2;
+            mesh.add_triangle(b - 2, b - 1, b);
+            mesh.add_triangle(b - 1, b, b + 1);
+        }
+    }
+    p.add(Shape::mesh(mesh));
+}
+
+/// Horizontal gradient (no rounding).
+pub fn hgrad(p: &Painter, rect: Rect, stops: &[(f32, Color32)]) {
+    let mut mesh = Mesh::default();
+    let mut xs: Vec<f32> = stops.iter().map(|s| s.0).collect();
+    xs.insert(0, 0.0);
+    xs.push(1.0);
+    xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    xs.dedup();
+    for (i, &t) in xs.iter().enumerate() {
+        let x = rect.left() + t * rect.width();
+        let c = sample(stops, t);
+        mesh.colored_vertex(Pos2::new(x, rect.top()), c);
+        mesh.colored_vertex(Pos2::new(x, rect.bottom()), c);
+        if i > 0 {
+            let b = (i as u32) * 2;
+            mesh.add_triangle(b - 2, b - 1, b);
+            mesh.add_triangle(b - 1, b, b + 1);
+        }
+    }
+    p.add(Shape::mesh(mesh));
+}
+
+pub fn rgrad(p: &Painter, rect: Rect, r: f32, stops: &[(f32, Color32)]) {
+    vgrad(p, rect, [r; 4], stops);
+}
+
+/// Windows 95-style 3D bevel. `raised` false draws a sunken edge.
+pub fn bevel(p: &Painter, rect: Rect, raised: bool, th: &Theme) {
+    let (o_tl, o_br, i_tl, i_br) = if raised {
+        (th.hi, th.dark, th.light, th.shade)
+    } else {
+        (th.shade, th.hi, th.dark, th.light)
+    };
+    let r = rect;
+    let line = |a: Pos2, b: Pos2, c: Color32| p.line_segment([a, b], Stroke::new(1.0_f32, c));
+    let (l, t, rr, b) = (r.left() + 0.5, r.top() + 0.5, r.right() - 0.5, r.bottom() - 0.5);
+    line(Pos2::new(l, b), Pos2::new(l, t), o_tl);
+    line(Pos2::new(l, t), Pos2::new(rr, t), o_tl);
+    line(Pos2::new(rr, t), Pos2::new(rr, b), o_br);
+    line(Pos2::new(l, b), Pos2::new(rr + 0.5, b), o_br);
+    let (l, t, rr, b) = (l + 1.0, t + 1.0, rr - 1.0, b - 1.0);
+    line(Pos2::new(l, b), Pos2::new(l, t), i_tl);
+    line(Pos2::new(l, t), Pos2::new(rr, t), i_tl);
+    line(Pos2::new(rr, t), Pos2::new(rr, b), i_br);
+    line(Pos2::new(l, b), Pos2::new(rr + 0.5, b), i_br);
+}
+
+/// Thin one-pixel sunken border used for status bar panes.
+pub fn thin_sunken(p: &Painter, rect: Rect, th: &Theme) {
+    let line = |a: Pos2, b: Pos2, c: Color32| p.line_segment([a, b], Stroke::new(1.0_f32, c));
+    let (l, t, r, b) = (rect.left() + 0.5, rect.top() + 0.5, rect.right() - 0.5, rect.bottom() - 0.5);
+    line(Pos2::new(l, b), Pos2::new(l, t), th.shade);
+    line(Pos2::new(l, t), Pos2::new(r, t), th.shade);
+    line(Pos2::new(r, t), Pos2::new(r, b), th.hi);
+    line(Pos2::new(l, b), Pos2::new(r, b), th.hi);
+}
+
+/// Text with optional drop shadow (broadcast themes).
+pub fn text(p: &Painter, pos: Pos2, align: Align2, s: &str, size: f32, color: Color32, bold: bool, shadow: Option<Color32>) -> Rect {
+    if let Some(sh) = shadow {
+        let off = (size / 14.0).clamp(1.0, 3.0);
+        p.text(pos + Vec2::splat(off), align, s, font(size, bold), sh);
+    }
+    p.text(pos, align, s, font(size, bold), color)
+}
+
+pub fn text_width(p: &Painter, s: &str, size: f32, bold: bool) -> f32 {
+    p.layout_no_wrap(s.to_string(), font(size, bold), Color32::WHITE).size().x
+}
+
+/// Shorten `s` with an ellipsis so it fits in `max_w`.
+pub fn fit(p: &Painter, s: &str, size: f32, bold: bool, max_w: f32) -> String {
+    if text_width(p, s, size, bold) <= max_w {
+        return s.to_string();
+    }
+    let mut chars: Vec<char> = s.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let t: String = chars.iter().collect::<String>() + "…";
+        if text_width(p, &t, size, bold) <= max_w {
+            return t;
+        }
+    }
+    String::new()
+}
+
+// ------------------------------------------------------------------ buttons
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Btn {
+    Normal,
+    Go,
+}
+
+pub fn button(ui: &mut Ui, rect: Rect, id: Id, label: &str, th: &Theme, kind: Btn) -> Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    let p = ui.painter();
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let (stops, border, tcol) = match kind {
+        Btn::Normal => (&th.button, th.button_border, th.button_text),
+        Btn::Go => (&th.go, th.go_border, th.go_text),
+    };
+    let mut off = Vec2::ZERO;
+    match th.style {
+        Style::Classic => {
+            p.rect_filled(rect, 0, th.face);
+            if pressed {
+                p.rect_stroke(rect, 0, Stroke::new(1.0_f32, th.dark), StrokeKind::Inside);
+                bevel(p, rect.shrink(1.0), false, th);
+                off = Vec2::new(1.0, 1.0);
+            } else {
+                bevel(p, rect, true, th);
+            }
+        }
+        Style::Xp => {
+            let s: Vec<(f32, Color32)> = if pressed {
+                vec![(0.0, hex(0xCDCAC3)), (0.2, hex(0xE3E2DA)), (1.0, hex(0xF0F0EA))]
+            } else {
+                stops.clone()
+            };
+            rgrad(p, rect.shrink(0.5), 3.0, &s);
+            if hovered && !pressed {
+                // XP's signature warm hover glow just inside the border.
+                let inner = rect.shrink(1.5);
+                p.rect_stroke(inner, cr(2.0), Stroke::new(2.0_f32, mix(th.hot, Color32::WHITE, 0.25)), StrokeKind::Inside);
+                p.line_segment(
+                    [Pos2::new(inner.left() + 2.0, inner.top() + 1.0), Pos2::new(inner.right() - 2.0, inner.top() + 1.0)],
+                    Stroke::new(1.0_f32, hex(0xFFF0CF)),
+                );
+            }
+            // top gloss
+            let gloss = Rect::from_min_max(rect.min + Vec2::new(2.0, 2.0), Pos2::new(rect.right() - 2.0, rect.center().y));
+            vgrad(p, gloss, [2.0, 2.0, 0.0, 0.0], &[(0.0, rgba(0xFFFFFF, 90)), (1.0, rgba(0xFFFFFF, 0))]);
+            p.rect_stroke(rect, cr(3.0), Stroke::new(1.0_f32, border), StrokeKind::Inside);
+            if pressed {
+                off = Vec2::new(0.0, 1.0);
+            }
+        }
+        Style::Aero => {
+            let (s, b) = if pressed {
+                (aero_pressed(), hex(0x2C628B))
+            } else if hovered && kind == Btn::Normal {
+                (aero_hot(), th.hot)
+            } else if hovered {
+                (stops.iter().map(|(t, c)| (*t, mix(*c, Color32::WHITE, 0.18))).collect(), border)
+            } else {
+                (stops.clone(), border)
+            };
+            rgrad(p, rect, 3.0, &s);
+            p.rect_stroke(rect.shrink(1.0), cr(2.0), st(1.0, rgba(0xFFFFFF, 150)), StrokeKind::Inside);
+            p.rect_stroke(rect, cr(3.0), st(1.0, b), StrokeKind::Inside);
+        }
+        Style::Broadcast => {
+            let s: Vec<(f32, Color32)> = if pressed {
+                stops.iter().rev().map(|(t, c)| (1.0 - t, *c)).collect()
+            } else {
+                stops.clone()
+            };
+            rgrad(p, rect, 5.0, &s);
+            let gloss = Rect::from_min_max(rect.min + Vec2::new(2.0, 1.5), Pos2::new(rect.right() - 2.0, rect.center().y));
+            vgrad(p, gloss, [4.0, 4.0, 0.0, 0.0], &[(0.0, rgba(0xFFFFFF, 120)), (1.0, rgba(0xFFFFFF, 15))]);
+            let b = if hovered { th.hot } else { border };
+            p.rect_stroke(rect, cr(5.0), Stroke::new(if hovered { 2.0_f32 } else { 1.0_f32 }, b), StrokeKind::Inside);
+        }
+    }
+    text(
+        p,
+        rect.center() + off,
+        Align2::CENTER_CENTER,
+        label,
+        12.5,
+        tcol,
+        kind == Btn::Go || th.style == Style::Broadcast,
+        if th.style == Style::Broadcast || kind == Btn::Go && matches!(th.style, Style::Xp | Style::Aero) {
+            Some(rgba(0x000000, 110))
+        } else {
+            None
+        },
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+#[derive(Clone, Copy)]
+pub enum Caption {
+    Min,
+    Max,
+    Close,
+}
+
+/// Title bar caption buttons (minimise, maximise, close).
+pub fn caption_button(ui: &mut Ui, rect: Rect, id: Id, kind: Caption, th: &Theme) -> Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    let p = ui.painter();
+    let hov = resp.hovered();
+    let down = resp.is_pointer_button_down_on();
+    let glyph_col;
+    let mut glyph_outline = None;
+    match th.style {
+        Style::Classic => {
+            p.rect_filled(rect, 0, th.face);
+            bevel(p, rect, !down, th);
+            glyph_col = Color32::BLACK;
+        }
+        Style::Aero => {
+            let mut s = match kind {
+                Caption::Close => vec![(0.0, hex(0xE9A99B)), (0.5, hex(0xDD7A66)), (0.5, hex(0xC9432B)), (1.0, hex(0xD86A50))],
+                _ => vec![(0.0, rgba(0xFFFFFF, 150)), (0.5, rgba(0xFFFFFF, 80)), (0.5, rgba(0x000000, 25)), (1.0, rgba(0xFFFFFF, 70))],
+            };
+            if hov {
+                s = match kind {
+                    Caption::Close => vec![(0.0, hex(0xF4B8A8)), (0.5, hex(0xEC7B5F)), (0.5, hex(0xE0401E)), (1.0, hex(0xF07A50))],
+                    _ => vec![(0.0, rgba(0xE3F3FF, 230)), (0.5, rgba(0xB7DFFF, 210)), (0.5, rgba(0x6FB8F2, 210)), (1.0, rgba(0xA9DCFF, 220))],
+                };
+            }
+            if down {
+                s = s.into_iter().map(|(t, col)| (t, mix(col, Color32::BLACK, 0.25))).collect();
+            }
+            let r = match kind {
+                Caption::Close => CornerRadius { nw: 0, ne: 4, sw: 0, se: 4 },
+                Caption::Min => CornerRadius { nw: 4, ne: 0, sw: 4, se: 0 },
+                Caption::Max => CornerRadius::ZERO,
+            };
+            let rr = [r.nw as f32, r.ne as f32, r.se as f32, r.sw as f32];
+            vgrad(p, rect, rr, &s);
+            if hov && matches!(kind, Caption::Close) {
+                // Red glow below the close button, as on Windows 7.
+                p.rect_filled(rect.expand(2.0), cr(6.0), rgba(0xFF5A30, 50));
+            }
+            p.rect_stroke(rect.shrink(1.0), r, st(1.0, rgba(0xFFFFFF, 90)), StrokeKind::Inside);
+            p.rect_stroke(rect, r, st(1.0, rgba(0x000000, 120)), StrokeKind::Inside);
+            glyph_col = Color32::WHITE;
+            glyph_outline = Some(rgba(0x000000, 150));
+        }
+        _ => {
+            let (a, b, c) = match (kind, th.style) {
+                (Caption::Close, _) => (0xF0A08A, 0xD9542B, 0xB33A12),
+                (_, Style::Broadcast) => (0x7FA6F5, 0x3D68D8, 0x1D3F9E),
+                _ if th.id == "xp-silver" => (0xFFFFFF, 0xDCDCE6, 0xB9B8CC),
+                _ if th.id == "xp-olive" => (0xD9E4BC, 0xA9BE80, 0x7F9658),
+                _ => (0x7EB1FF, 0x2F74F5, 0x1A55D8),
+            };
+            let mut s = vec![(0.0, hex(a)), (0.45, hex(b)), (1.0, hex(c))];
+            if hov {
+                s = s.into_iter().map(|(t, col)| (t, mix(col, Color32::WHITE, 0.22))).collect();
+            }
+            if down {
+                s = s.into_iter().map(|(t, col)| (t, mix(col, Color32::BLACK, 0.2))).collect();
+            }
+            rgrad(p, rect, 3.0, &s);
+            let border = if th.id == "xp-silver" && !matches!(kind, Caption::Close) {
+                hex(0x8B8AA6)
+            } else {
+                Color32::WHITE
+            };
+            p.rect_stroke(rect, cr(3.0), Stroke::new(1.0_f32, border), StrokeKind::Inside);
+            glyph_col = if th.id == "xp-silver" && !matches!(kind, Caption::Close) {
+                hex(0x2A2A3A)
+            } else {
+                Color32::WHITE
+            };
+        }
+    }
+    let c = rect.center() + if down { Vec2::new(1.0, 1.0) } else { Vec2::ZERO };
+    let s = rect.height() * 0.26;
+    let w = if th.style == Style::Classic { 1.6_f32 } else { 2.2_f32 };
+    let glyph = |col: Color32, extra: f32| match kind {
+        Caption::Close => {
+            p.line_segment([c + Vec2::new(-s, -s), c + Vec2::new(s, s)], st(w + extra, col));
+            p.line_segment([c + Vec2::new(s, -s), c + Vec2::new(-s, s)], st(w + extra, col));
+        }
+        Caption::Min => {
+            let y = c.y + s;
+            p.line_segment([Pos2::new(c.x - s, y), Pos2::new(c.x + s * 0.3, y)], st(w + 0.6 + extra, col));
+        }
+        Caption::Max => {
+            let r = Rect::from_center_size(c, Vec2::splat(s * 2.0));
+            p.rect_stroke(r, 0, st(1.2 + extra, col), StrokeKind::Middle);
+            p.line_segment([r.left_top() + Vec2::new(0.0, 1.0), r.right_top() + Vec2::new(0.0, 1.0)], st(2.0 + extra, col));
+        }
+    };
+    if let Some(o) = glyph_outline {
+        glyph(o, 2.0);
+    }
+    glyph(glyph_col, 0.0);
+    resp
+}
+
+// --------------------------------------------------------------------- tabs
+
+pub fn tab(ui: &mut Ui, rect: Rect, id: Id, label: &str, selected: bool, th: &Theme) -> Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    let p = ui.painter();
+    let hov = resp.hovered();
+    let r = if selected { rect.expand2(Vec2::new(2.0, 0.0)).with_min_y(rect.top() - 2.0) } else { rect };
+    match th.style {
+        Style::Classic => {
+            p.rect_filled(r, 0, th.face);
+            let line = |a: Pos2, b: Pos2, c: Color32| p.line_segment([a, b], Stroke::new(1.0_f32, c));
+            line(Pos2::new(r.left() + 0.5, r.bottom()), Pos2::new(r.left() + 0.5, r.top() + 2.0), th.hi);
+            line(Pos2::new(r.left() + 2.0, r.top() + 0.5), Pos2::new(r.right() - 2.0, r.top() + 0.5), th.hi);
+            line(Pos2::new(r.right() - 1.5, r.top() + 2.0), Pos2::new(r.right() - 1.5, r.bottom()), th.shade);
+            line(Pos2::new(r.right() - 0.5, r.top() + 2.0), Pos2::new(r.right() - 0.5, r.bottom()), th.dark);
+        }
+        Style::Xp => {
+            vgrad(p, r, [3.0, 3.0, 0.0, 0.0], if selected { &th.tab_sel } else { &th.tab });
+            p.rect_stroke(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Stroke::new(1.0_f32, th.tab_border), StrokeKind::Inside);
+            if selected || hov {
+                let top = Rect::from_min_size(r.min + Vec2::new(1.0, 0.0), Vec2::new(r.width() - 2.0, 3.0));
+                vgrad(p, top, [2.0, 2.0, 0.0, 0.0], &[(0.0, hex(0xE68B2C)), (1.0, th.tab_hot)]);
+            }
+        }
+        Style::Aero => {
+            let stops = if selected {
+                th.tab_sel.clone()
+            } else if hov {
+                aero_hot()
+            } else {
+                th.tab.clone()
+            };
+            vgrad(p, r, [3.0, 3.0, 0.0, 0.0], &stops);
+            let b = if hov && !selected { th.hot } else { th.tab_border };
+            p.rect_stroke(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, st(1.0, b), StrokeKind::Inside);
+            p.line_segment([r.left_top() + Vec2::new(3.0, 1.5), r.right_top() + Vec2::new(-3.0, 1.5)], st(1.0, rgba(0xFFFFFF, 200)));
+        }
+        Style::Broadcast => {
+            vgrad(p, r, [6.0, 6.0, 0.0, 0.0], if selected { &th.tab_sel } else { &th.tab });
+            let gloss = Rect::from_min_max(r.min + Vec2::new(2.0, 1.0), Pos2::new(r.right() - 2.0, r.center().y));
+            vgrad(p, gloss, [5.0, 5.0, 0.0, 0.0], &[(0.0, rgba(0xFFFFFF, 110)), (1.0, rgba(0xFFFFFF, 10))]);
+            p.rect_stroke(r, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, Stroke::new(1.0_f32, if hov { th.hot } else { th.tab_border }), StrokeKind::Inside);
+        }
+    }
+    let col = if selected { th.tab_sel_text } else { th.tab_text };
+    text(p, r.center() + Vec2::new(0.0, 1.0), Align2::CENTER_CENTER, label, 12.5, col, selected || th.style == Style::Broadcast, th.shadow);
+    if hov {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+// --------------------------------------------------------------- group box
+
+/// Draws a titled group box and returns its content rect.
+pub fn group_box(p: &Painter, rect: Rect, title: &str, th: &Theme) -> Rect {
+    match th.style {
+        Style::Classic => {
+            let frame = Rect::from_min_max(rect.min + Vec2::new(0.0, 7.0), rect.max);
+            let line = |a: Pos2, b: Pos2, c: Color32| p.line_segment([a, b], Stroke::new(1.0_f32, c));
+            // Etched (groove) border: shadow line then highlight offset by 1.
+            for (o, c) in [(0.0, th.shade), (1.0, th.hi)] {
+                let r = Rect::from_min_max(frame.min + Vec2::splat(o + 0.5), frame.max - Vec2::splat(1.5 - o));
+                line(r.left_top(), r.right_top(), c);
+                line(r.right_top(), r.right_bottom(), c);
+                line(r.right_bottom(), r.left_bottom(), c);
+                line(r.left_bottom(), r.left_top(), c);
+            }
+            let tw = text_width(p, title, 12.0, false);
+            p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(8.0, 0.0), Vec2::new(tw + 6.0, 15.0)), 0, th.face);
+            text(p, rect.min + Vec2::new(11.0, 0.0), Align2::LEFT_TOP, title, 12.0, th.text, false, None);
+            Rect::from_min_max(rect.min + Vec2::new(10.0, 22.0), rect.max - Vec2::new(10.0, 8.0))
+        }
+        Style::Xp => {
+            let head = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 25.0));
+            let body = Rect::from_min_max(Pos2::new(rect.left(), head.bottom()), rect.max);
+            vgrad(p, head, [5.0, 5.0, 0.0, 0.0], &th.group_head);
+            vgrad(p, body, [0.0; 4], &th.group_body);
+            p.rect_stroke(body, 0, Stroke::new(1.0_f32, th.group_border), StrokeKind::Inside);
+            text(p, head.left_center() + Vec2::new(11.0, 0.0), Align2::LEFT_CENTER, title, 12.5, th.group_head_text, true, None);
+            // Decorative collapse chevron, as on XP task panes.
+            let c = Pos2::new(head.right() - 14.0, head.center().y);
+            p.circle_filled(c, 8.0, Color32::WHITE);
+            p.circle_stroke(c, 8.0, Stroke::new(1.0_f32, mix(th.group_head_text, Color32::WHITE, 0.45)));
+            for dy in [-2.0, 2.0] {
+                let y = c.y + dy;
+                p.line_segment([Pos2::new(c.x - 3.0, y + 1.5), Pos2::new(c.x, y - 1.5)], Stroke::new(1.4_f32, th.group_head_text));
+                p.line_segment([Pos2::new(c.x, y - 1.5), Pos2::new(c.x + 3.0, y + 1.5)], Stroke::new(1.4_f32, th.group_head_text));
+            }
+            body.shrink2(Vec2::new(12.0, 9.0))
+        }
+        Style::Aero => {
+            p.rect_filled(rect.translate(Vec2::new(0.0, 2.0)), cr(6.0), rgba(0x000000, 18));
+            rgrad(p, rect, 5.0, &[(0.0, hex(0xFFFFFF)), (1.0, hex(0xF5F8FD))]);
+            p.rect_stroke(rect, cr(5.0), st(1.0, th.group_border), StrokeKind::Inside);
+            text(p, rect.min + Vec2::new(11.0, 13.0), Align2::LEFT_CENTER, title, 13.5, th.group_head_text, false, None);
+            let ly = rect.top() + 26.0;
+            hgrad(p, Rect::from_min_max(Pos2::new(rect.left() + 8.0, ly), Pos2::new(rect.right() - 8.0, ly + 1.0)), &[(0.0, hex(0xB9CDE5)), (1.0, rgba(0xB9CDE5, 0))]);
+            Rect::from_min_max(rect.min + Vec2::new(12.0, 34.0), rect.max - Vec2::new(12.0, 8.0))
+        }
+        Style::Broadcast => {
+            let head = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 26.0));
+            let body = Rect::from_min_max(Pos2::new(rect.left(), head.bottom()), rect.max);
+            // drop shadow
+            rgrad(p, rect.translate(Vec2::new(3.0, 4.0)), 8.0, &[(0.0, rgba(0x000000, 70)), (1.0, rgba(0x000000, 90))]);
+            vgrad(p, body, [0.0, 0.0, 8.0, 8.0], &th.group_body);
+            vgrad(p, head, [8.0, 8.0, 0.0, 0.0], &th.group_head);
+            let gloss = Rect::from_min_max(head.min + Vec2::new(2.0, 1.0), Pos2::new(head.right() - 2.0, head.center().y));
+            vgrad(p, gloss, [7.0, 7.0, 0.0, 0.0], &[(0.0, rgba(0xFFFFFF, 130)), (1.0, rgba(0xFFFFFF, 20))]);
+            p.rect_stroke(rect, cr(8.0), Stroke::new(1.0_f32, th.group_border), StrokeKind::Inside);
+            text(p, head.left_center() + Vec2::new(11.0, 0.0), Align2::LEFT_CENTER, title, 13.5, th.group_head_text, true, th.shadow);
+            body.shrink2(Vec2::new(12.0, 9.0))
+        }
+    }
+}
+
+/// Generic content card (forecast tiles).
+pub fn card(p: &Painter, rect: Rect, th: &Theme, highlight: bool) {
+    match th.style {
+        Style::Classic => {
+            p.rect_filled(rect, 0, th.card[0].1);
+            bevel(p, rect, false, th);
+        }
+        Style::Xp => {
+            rgrad(p, rect, 6.0, &th.card);
+            let gloss = Rect::from_min_max(rect.min + Vec2::splat(1.5), Pos2::new(rect.right() - 1.5, rect.top() + rect.height() * 0.35));
+            vgrad(p, gloss, [5.0, 5.0, 0.0, 0.0], &[(0.0, rgba(0xFFFFFF, 160)), (1.0, rgba(0xFFFFFF, 0))]);
+            let b = if highlight { th.hot } else { th.card_border };
+            p.rect_stroke(rect, cr(6.0), Stroke::new(if highlight { 2.0_f32 } else { 1.0_f32 }, b), StrokeKind::Inside);
+        }
+        Style::Aero => {
+            p.rect_filled(rect.translate(Vec2::new(0.0, 1.5)), cr(6.0), rgba(0x000000, 22));
+            rgrad(p, rect, 5.0, &th.card);
+            let gloss = Rect::from_min_max(rect.min + Vec2::splat(1.0), Pos2::new(rect.right() - 1.0, rect.top() + rect.height() * 0.45));
+            vgrad(p, gloss, [4.0, 4.0, 0.0, 0.0], &[(0.0, rgba(0xFFFFFF, 200)), (1.0, rgba(0xFFFFFF, 0))]);
+            if highlight {
+                p.rect_stroke(rect.expand(1.0), cr(6.0), st(2.0, rgba(0x3C7FB1, 70)), StrokeKind::Inside);
+            }
+            p.rect_stroke(rect, cr(5.0), st(1.0, if highlight { th.hot } else { th.card_border }), StrokeKind::Inside);
+        }
+        Style::Broadcast => {
+            rgrad(p, rect, 7.0, &th.card);
+            let gloss = Rect::from_min_max(rect.min + Vec2::splat(1.5), Pos2::new(rect.right() - 1.5, rect.top() + rect.height() * 0.3));
+            vgrad(p, gloss, [6.0, 6.0, 0.0, 0.0], &[(0.0, rgba(0xFFFFFF, 70)), (1.0, rgba(0xFFFFFF, 0))]);
+            let b = if highlight { th.hot } else { th.card_border };
+            p.rect_stroke(rect, cr(7.0), Stroke::new(if highlight { 2.0_f32 } else { 1.0_f32 }, b), StrokeKind::Inside);
+        }
+    }
+}
+
+/// Section header strip (list headers, card headers).
+pub fn header_strip(p: &Painter, rect: Rect, th: &Theme, r: [f32; 4]) {
+    match th.style {
+        Style::Classic => {
+            p.rect_filled(rect, 0, th.face);
+            bevel(p, rect, true, th);
+        }
+        _ => {
+            vgrad(p, rect, r, &th.header_row);
+            if th.style == Style::Broadcast {
+                let gloss = Rect::from_min_max(rect.min + Vec2::new(1.0, 1.0), Pos2::new(rect.right() - 1.0, rect.center().y));
+                vgrad(p, gloss, [r[0], r[1], 0.0, 0.0], &[(0.0, rgba(0xFFFFFF, 110)), (1.0, rgba(0xFFFFFF, 10))]);
+            }
+        }
+    }
+}
+
+/// XP / classic segmented progress bar with an animated marquee.
+pub fn progress(p: &Painter, rect: Rect, th: &Theme, t: f64) {
+    if th.style == Style::Aero {
+        rgrad(p, rect, 2.0, &[(0.0, hex(0xF3F3F3)), (0.5, hex(0xE6E6E6)), (1.0, hex(0xDADADA))]);
+        p.rect_stroke(rect, cr(2.0), st(1.0, hex(0xB2B2B2)), StrokeKind::Inside);
+        let inner = rect.shrink(1.5);
+        let pc = p.with_clip_rect(inner);
+        let band = inner.width() * 0.35;
+        let x = inner.left() - band + ((t * 0.6).fract() as f32) * (inner.width() + band);
+        let b = Rect::from_min_size(Pos2::new(x, inner.top()), Vec2::new(band, inner.height()));
+        let g = th.progress;
+        vgrad(&pc, b, [1.0; 4], &[(0.0, mix(g, Color32::WHITE, 0.55)), (0.45, mix(g, Color32::WHITE, 0.15)), (0.5, g), (1.0, mix(g, Color32::WHITE, 0.3))]);
+        // Moving glint
+        hgrad(&pc, b, &[(0.0, rgba(0xFFFFFF, 0)), (0.5, rgba(0xFFFFFF, 110)), (1.0, rgba(0xFFFFFF, 0))]);
+        return;
+    }
+    match th.style {
+        Style::Classic => {
+            p.rect_filled(rect, 0, th.face);
+            bevel(p, rect, false, th);
+        }
+        _ => {
+            rgrad(p, rect, 3.0, &[(0.0, hex(0xFFFFFF)), (1.0, hex(0xE6E6E0))]);
+            p.rect_stroke(rect, cr(3.0), Stroke::new(1.0_f32, hex(0x686868)), StrokeKind::Inside);
+        }
+    }
+    let inner = rect.shrink(3.0);
+    let block_w = 8.0;
+    let gap = 2.0;
+    let n = 5;
+    let span = inner.width() + (block_w + gap) * n as f32;
+    let start = ((t * 90.0) as f32 % span) - (block_w + gap) * n as f32;
+    let pc = p.with_clip_rect(inner);
+    for i in 0..n {
+        let x = inner.left() + start + i as f32 * (block_w + gap);
+        let b = Rect::from_min_size(Pos2::new(x, inner.top()), Vec2::new(block_w, inner.height()));
+        if th.style == Style::Classic {
+            pc.rect_filled(b, 0, th.progress);
+        } else {
+            vgrad(&pc, b, [1.0; 4], &[(0.0, mix(th.progress, Color32::WHITE, 0.6)), (0.5, th.progress), (1.0, mix(th.progress, Color32::BLACK, 0.2))]);
+        }
+    }
+}
+
+// ------------------------------------------------------------ form controls
+
+fn control_text(th: &Theme) -> Color32 {
+    if th.style == Style::Broadcast {
+        th.text
+    } else {
+        Color32::BLACK
+    }
+}
+
+/// Checkbox with label; returns true when toggled.
+pub fn checkbox(ui: &mut Ui, pos: Pos2, id: Id, label: &str, value: &mut bool, th: &Theme) -> bool {
+    let p = ui.painter().clone();
+    let tw = text_width(&p, label, 12.5, false);
+    let row = Rect::from_min_size(pos, Vec2::new(tw + 24.0, 18.0));
+    let resp = ui.interact(row, id, Sense::click());
+    let b = Rect::from_min_size(Pos2::new(pos.x, pos.y + 2.5), Vec2::splat(13.0));
+    let hov = resp.hovered();
+    match th.style {
+        Style::Classic => {
+            p.rect_filled(b, 0, if resp.is_pointer_button_down_on() { th.face } else { Color32::WHITE });
+            bevel(&p, b, false, th);
+        }
+        Style::Xp => {
+            vgrad(&p, b, [0.0; 4], &[(0.0, hex(0xDCDCD7)), (1.0, hex(0xFFFFFF))]);
+            if hov {
+                p.rect_stroke(b.shrink(1.0), 0, Stroke::new(2.0_f32, hex(0xF8B330)), StrokeKind::Inside);
+            }
+            p.rect_stroke(b, 0, Stroke::new(1.0_f32, hex(0x1C5180)), StrokeKind::Inside);
+        }
+        Style::Broadcast => {
+            rgrad(&p, b, 3.0, &[(0.0, hex(0x7FA6F5)), (1.0, hex(0x1D3F9E))]);
+            p.rect_stroke(b, cr(3.0), Stroke::new(1.0_f32, if hov { th.hot } else { Color32::WHITE }), StrokeKind::Inside);
+        }
+        Style::Aero => {
+            p.rect_filled(b, cr(1.0), Color32::WHITE);
+            let inner = b.shrink(2.0);
+            let g = if hov {
+                vec![(0.0, hex(0xB1DFFD)), (1.0, hex(0xE9F7FE))]
+            } else {
+                vec![(0.0, hex(0xCBCFD5)), (1.0, hex(0xF6F6F6))]
+            };
+            vgrad(&p, inner, [0.0; 4], &g);
+            p.rect_stroke(b, cr(1.0), st(1.0, if hov { th.hot } else { hex(0x8E8F8F) }), StrokeKind::Inside);
+        }
+    }
+    if *value {
+        let col = match th.style {
+            Style::Classic => Color32::BLACK,
+            Style::Xp => hex(0x21A121),
+            Style::Broadcast => th.accent,
+            Style::Aero => hex(0x4A5F97),
+        };
+        let pts = vec![
+            b.left_top() + Vec2::new(3.0, 6.5),
+            b.left_top() + Vec2::new(5.5, 9.5),
+            b.left_top() + Vec2::new(10.0, 3.5),
+        ];
+        p.add(Shape::line(pts, Stroke::new(2.2_f32, col)));
+    }
+    text(&p, Pos2::new(b.right() + 7.0, b.center().y), Align2::LEFT_CENTER, label, 12.5, control_text(th), false, th.shadow);
+    if resp.clicked() {
+        *value = !*value;
+        return true;
+    }
+    false
+}
+
+/// Radio button with label; returns true when clicked.
+pub fn radio(ui: &mut Ui, pos: Pos2, id: Id, label: &str, selected: bool, th: &Theme) -> bool {
+    let p = ui.painter().clone();
+    let tw = text_width(&p, label, 12.5, false);
+    let row = Rect::from_min_size(pos, Vec2::new(tw + 24.0, 18.0));
+    let resp = ui.interact(row, id, Sense::click());
+    let c = Pos2::new(pos.x + 6.5, pos.y + 9.0);
+    let hov = resp.hovered();
+    match th.style {
+        Style::Classic => {
+            p.circle_filled(c, 6.0, Color32::WHITE);
+            // Sunken look: dark upper-left arc, light lower-right arc.
+            let arc = |a0: f32, a1: f32, r: f32, col: Color32| {
+                let pts: Vec<Pos2> = (0..=12).map(|i| c + Vec2::angled(a0 + (a1 - a0) * i as f32 / 12.0) * r).collect();
+                p.add(Shape::line(pts, Stroke::new(1.0_f32, col)));
+            };
+            arc(PI * 0.75, PI * 1.75, 6.0, th.shade);
+            arc(PI * 0.75, PI * 1.75, 5.0, th.dark);
+            arc(-PI * 0.25, PI * 0.75, 6.0, th.hi);
+            arc(-PI * 0.25, PI * 0.75, 5.0, th.light);
+            if selected {
+                p.circle_filled(c, 2.2, Color32::BLACK);
+            }
+        }
+        Style::Xp => {
+            p.circle_filled(c, 6.5, hex(0x1C5180));
+            p.circle_filled(c, 5.5, hex(0xE6E6E0));
+            p.circle_filled(c + Vec2::new(-0.8, -0.8), 4.4, Color32::WHITE);
+            if hov {
+                p.circle_stroke(c, 4.8, Stroke::new(1.6_f32, hex(0xF8B330)));
+            }
+            if selected {
+                p.circle_filled(c, 3.2, hex(0x1D8A1D));
+                p.circle_filled(c + Vec2::new(-0.8, -0.8), 1.9, hex(0x6FDA6F));
+            }
+        }
+        Style::Broadcast => {
+            p.circle_filled(c, 6.5, if hov { th.hot } else { Color32::WHITE });
+            p.circle_filled(c, 5.5, hex(0x1D3F9E));
+            p.circle_filled(c + Vec2::new(-1.0, -1.5), 3.0, rgba(0xFFFFFF, 60));
+            if selected {
+                p.circle_filled(c, 3.0, th.accent);
+            }
+        }
+        Style::Aero => {
+            p.circle_filled(c, 6.5, if hov { th.hot } else { hex(0x8E8F8F) });
+            p.circle_filled(c, 5.5, Color32::WHITE);
+            glossy_disc(&p, c, 4.4, if hov { hex(0xB1DFFD) } else { hex(0xCBCFD5) }, hex(0xF8F8F8));
+            if selected {
+                glossy_disc(&p, c, 3.2, hex(0x1B6AB3), hex(0x8FD3FF));
+            }
+        }
+    }
+    text(&p, Pos2::new(pos.x + 20.0, c.y), Align2::LEFT_CENTER, label, 12.5, control_text(th), false, th.shadow);
+    resp.clicked() && !selected
+}
+
+/// Horizontal slider for a 0..1 value; returns true while changing.
+pub fn slider(ui: &mut Ui, rect: Rect, id: Id, value: &mut f32, th: &Theme) -> bool {
+    let resp = ui.interact(rect, id, Sense::click_and_drag());
+    let p = ui.painter().clone();
+    let track = Rect::from_min_max(Pos2::new(rect.left() + 6.0, rect.center().y - 2.0), Pos2::new(rect.right() - 6.0, rect.center().y + 2.0));
+    let mut changed = false;
+    if let Some(pos) = resp.interact_pointer_pos() {
+        if resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on() {
+            let v = ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
+            if (v - *value).abs() > f32::EPSILON {
+                *value = v;
+                changed = true;
+            }
+        }
+    }
+    match th.style {
+        Style::Classic => {
+            p.rect_filled(track, 0, Color32::WHITE);
+            bevel(&p, track.expand(1.0), false, th);
+        }
+        _ => {
+            p.rect_filled(track, cr(2.0), hex(0xECEBE6));
+            p.rect_stroke(track, cr(2.0), Stroke::new(1.0_f32, hex(0x9D9C99)), StrokeKind::Inside);
+            let fill = Rect::from_min_max(track.min, Pos2::new(track.left() + track.width() * *value, track.bottom()));
+            vgrad(&p, fill, [2.0; 4], &[(0.0, mix(th.accent, Color32::WHITE, 0.4)), (1.0, th.accent)]);
+        }
+    }
+    // Tick marks
+    for i in 0..=10 {
+        let x = track.left() + track.width() * i as f32 / 10.0;
+        p.line_segment([Pos2::new(x, rect.bottom() - 4.0), Pos2::new(x, rect.bottom() - 1.0)], Stroke::new(1.0_f32, control_text(th).gamma_multiply(0.5)));
+    }
+    let x = track.left() + track.width() * *value;
+    let thumb = Rect::from_center_size(Pos2::new(x, rect.center().y - 1.0), Vec2::new(11.0, 20.0));
+    match th.style {
+        Style::Classic => {
+            p.rect_filled(thumb, 0, th.face);
+            bevel(&p, thumb, true, th);
+        }
+        Style::Xp => {
+            rgrad(&p, thumb, 2.0, &[(0.0, hex(0xFFFFFF)), (1.0, hex(0xE3E2DA))]);
+            let g = Rect::from_min_max(Pos2::new(thumb.left() + 1.0, thumb.bottom() - 4.0), thumb.max - Vec2::new(1.0, 1.0));
+            p.rect_filled(g, 0, if resp.hovered() || resp.dragged() { hex(0xF8B330) } else { hex(0x21A121) });
+            p.rect_stroke(thumb, cr(2.0), Stroke::new(1.0_f32, hex(0x1C5180)), StrokeKind::Inside);
+        }
+        Style::Broadcast => {
+            glossy_disc(&p, Pos2::new(x, rect.center().y), 8.0, mix(th.hot, Color32::BLACK, 0.2), mix(th.hot, Color32::WHITE, 0.5));
+        }
+        Style::Aero => {
+            let s = if resp.hovered() || resp.dragged() { aero_hot() } else { vec![(0.0, hex(0xF6F6F6)), (0.5, hex(0xE8E8E8)), (0.5, hex(0xDADADA)), (1.0, hex(0xD0D0D0))] };
+            rgrad(&p, thumb, 3.0, &s);
+            p.rect_stroke(thumb, cr(3.0), st(1.0, if resp.hovered() { th.hot } else { hex(0x707070) }), StrokeKind::Inside);
+        }
+    }
+    changed
+}
+
+/// Single-line text input with a themed frame.
+pub fn text_field(ui: &mut Ui, rect: Rect, th: &Theme, value: &mut String, hint: &str) -> Response {
+    let p = ui.painter();
+    match th.style {
+        Style::Classic => {
+            p.rect_filled(rect, 0, Color32::WHITE);
+            bevel(p, rect, false, th);
+        }
+        Style::Xp => {
+            p.rect_filled(rect, 0, Color32::WHITE);
+            p.rect_stroke(rect, 0, Stroke::new(1.0_f32, hex(0x7F9DB9)), StrokeKind::Inside);
+        }
+        Style::Broadcast => {
+            p.rect_filled(rect, cr(4.0), Color32::WHITE);
+            p.rect_stroke(rect, cr(4.0), Stroke::new(2.0_f32, th.hot), StrokeKind::Inside);
+        }
+        Style::Aero => {
+            p.rect_filled(rect, cr(2.0), Color32::WHITE);
+            let hov = ui.rect_contains_pointer(rect);
+            p.rect_stroke(rect, cr(2.0), st(1.0, if hov { hex(0x3D7BAD) } else { hex(0xABADB3) }), StrokeKind::Inside);
+            p.line_segment([rect.left_top() + Vec2::new(2.0, 0.5), rect.right_top() + Vec2::new(-2.0, 0.5)], st(1.0, if hov { hex(0x3D7BAD) } else { hex(0x8F949C) }));
+        }
+    }
+    let inner = rect.shrink2(Vec2::new(4.0, 3.0));
+    let edit = egui::TextEdit::singleline(value)
+        .frame(false)
+        .hint_text(egui::RichText::new(hint).color(hex(0x8A8A8A)))
+        .text_color(Color32::BLACK)
+        .font(font(13.0, false))
+        .vertical_align(egui::Align::Center)
+        .margin(Vec2::new(2.0, 1.0));
+    ui.put(inner, edit)
+}
+
+/// Button with a small icon to the left of the label.
+pub fn icon_button(ui: &mut Ui, rect: Rect, id: Id, label: &str, icon: Icon, th: &Theme) -> Response {
+    let resp = button(ui, rect, id, "", th, Btn::Normal);
+    let p = ui.painter();
+    let off = if resp.is_pointer_button_down_on() { Vec2::new(0.0, 1.0) } else { Vec2::ZERO };
+    let icon_col = if th.style == Style::Broadcast { Color32::WHITE } else { hex(0x333333) };
+    if label.is_empty() {
+        draw_icon(p, rect.center() + off, 18.0, icon, icon_col);
+    } else {
+        let tw = text_width(p, label, 12.5, th.style == Style::Broadcast);
+        let total = 18.0 + 5.0 + tw;
+        let x0 = rect.center().x - total / 2.0;
+        draw_icon(p, Pos2::new(x0 + 9.0, rect.center().y) + off, 17.0, icon, icon_col);
+        text(p, Pos2::new(x0 + 23.0, rect.center().y) + off, Align2::LEFT_CENTER, label, 12.5, th.button_text, th.style == Style::Broadcast, if th.style == Style::Broadcast { Some(rgba(0x000000, 110)) } else { None });
+    }
+    resp
+}
+
+
+// ------------------------------------------------------------- Aero glass
+
+/// Translucent Vista / 7 glass frame with reflection streaks.
+pub fn aero_glass(p: &Painter, rect: Rect, r: f32, th: &Theme) {
+    vgrad(p, rect, [r, r, r, r], &th.title);
+    // Diagonal reflection streaks across the glass.
+    let pc = p.with_clip_rect(rect.shrink(1.0));
+    let h = rect.height().min(60.0);
+    // Soft, feathered streaks: transparent edges, brighter centre line.
+    for (x, w, a) in [(0.1, 60.0, 22u8), (0.18, 18.0, 26), (0.5, 90.0, 16), (0.6, 24.0, 20), (0.86, 70.0, 16)] {
+        let x0 = rect.left() + rect.width() * x;
+        let skew = h * 0.9;
+        let mut mesh = Mesh::default();
+        let cols = [rgba(0xFFFFFF, 0), rgba(0xFFFFFF, a), rgba(0xFFFFFF, 0)];
+        for (k, col) in cols.iter().enumerate() {
+            let xo = x0 + w * k as f32 / 2.0;
+            mesh.colored_vertex(Pos2::new(xo, rect.top()), *col);
+            mesh.colored_vertex(Pos2::new(xo - skew, rect.top() + h), mix(*col, rgba(0xFFFFFF, 0), 0.6));
+        }
+        for k in 0..2u32 {
+            let b = k * 2;
+            mesh.add_triangle(b, b + 1, b + 2);
+            mesh.add_triangle(b + 1, b + 2, b + 3);
+        }
+        pc.add(Shape::mesh(mesh));
+    }
+    let shine = Rect::from_min_max(rect.min + Vec2::new(1.0, 1.0), Pos2::new(rect.right() - 1.0, rect.top() + 13.0));
+    vgrad(p, shine, [(r - 1.0).max(0.0), (r - 1.0).max(0.0), 0.0, 0.0], &[(0.0, rgba(0xFFFFFF, 120)), (1.0, rgba(0xFFFFFF, 15))]);
+    p.rect_stroke(rect.shrink(1.0), cr((r - 1.0).max(0.0)), st(1.0, rgba(0xFFFFFF, 90)), StrokeKind::Inside);
+    p.rect_stroke(rect, cr(r), st(1.0, rgba(0x000000, 150)), StrokeKind::Inside);
+}
+
+/// Black title text with the soft white glow used on Vista / 7 glass.
+pub fn glow_text(p: &Painter, pos: Pos2, align: Align2, s: &str, size: f32, bold: bool) -> Rect {
+    for (dx, dy) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0), (-1.5, -1.5), (1.5, 1.5), (-1.5, 1.5), (1.5, -1.5)] {
+        p.text(pos + Vec2::new(dx, dy), align, s, font(size, bold), rgba(0xFFFFFF, 70));
+    }
+    for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+        p.text(pos + Vec2::new(dx, dy), align, s, font(size, bold), rgba(0xFFFFFF, 110));
+    }
+    p.text(pos, align, s, font(size, bold), Color32::BLACK)
+}
+
+/// Windows 7 hover highlight for menu items and list rows; returns text colour.
+pub fn aero_highlight(p: &Painter, r: Rect) -> Color32 {
+    rgrad(p, r.shrink(0.5), 3.0, &[(0.0, hex(0xF2F8FE)), (1.0, hex(0xDCEBFC))]);
+    p.rect_stroke(r.shrink(0.5), cr(3.0), st(1.0, hex(0xB8D6FB)), StrokeKind::Inside);
+    p.rect_stroke(r.shrink(1.5), cr(2.0), st(1.0, rgba(0xFFFFFF, 140)), StrokeKind::Inside);
+    Color32::BLACK
+}
