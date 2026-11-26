@@ -59,6 +59,9 @@ pub struct Config {
 pub fn path() -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
     } else {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
@@ -67,11 +70,27 @@ pub fn path() -> Option<PathBuf> {
     base.map(|b| b.join("weather-cli").join("config"))
 }
 
+/// Directory for disposable cached data (map tiles).
+pub fn cache_dir() -> Option<PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library").join("Caches"))
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+    };
+    base.map(|b| b.join("weather-cli"))
+}
+
 impl Config {
     pub fn load() -> Config {
         let mut c = Config::default();
         let Some(p) = path() else { return c };
-        let Ok(text) = fs::read_to_string(p) else { return c };
+        let Ok(text) = fs::read_to_string(p) else {
+            return c;
+        };
         c.parse(&text);
         c
     }
@@ -82,7 +101,9 @@ impl Config {
             if line.starts_with('#') {
                 continue;
             }
-            let Some((k, v)) = line.split_once('=') else { continue };
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
             let v = v.trim().to_string();
             match k.trim() {
                 "name" => self.name = Some(v),
@@ -133,7 +154,8 @@ impl Config {
         if let Some(dir) = p.parent() {
             fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         }
-        fs::write(&p, self.serialize()).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+        fs::write(&p, self.serialize())
+            .map_err(|e| format!("cannot write {}: {e}", p.display()))?;
         Ok(p)
     }
 

@@ -1,0 +1,31 @@
+Weather for macOS (Apple Silicon and Intel)
+===========================================
+
+Files
+  Weather.app   Desktop app. Drag it to your Applications folder.
+  weather       Command-line version. Run from Terminal, e.g.:
+                    ./weather "Austin, TX"
+
+Requires macOS 11 (Big Sur) or later and an internet connection.
+
+First run
+  The app is not notarised by Apple, so macOS will say it "cannot be
+  opened because the developer cannot be verified". Right-click (or
+  Control-click) Weather.app, choose Open, then click Open in the
+  dialog. You only need to do this once. If macOS says the app is
+  damaged, run this in Terminal and try again:
+      xattr -dr com.apple.quarantine /Applications/Weather.app
+
+Themes
+  Platinum (Mac OS 8-9), Aqua Blue and Aqua Graphite (Mac OS X 10.0-10.4),
+  Leopard (10.5-10.9), Yosemite (10.10-10.15) and Big Sur (11+), plus the
+  1990s and 2000s TV weather broadcast looks.
+
+Notifications appear in Notification Center (shown as coming from
+Script Editor). Settings are stored in
+~/Library/Application Support/weather-cli/config and map tiles are cached
+in ~/Library/Caches/weather-cli.
+
+Data: Open-Meteo.com (CC BY 4.0), Copernicus CAMS, NOAA/NWS, map tiles
+(c) OpenStreetMap contributors, radar from NOAA (via Iowa Environmental
+Mesonet), Environment and Climate Change Canada, and Deutscher Wetterdienst.

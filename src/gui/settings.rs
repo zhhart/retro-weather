@@ -3,7 +3,10 @@
 use crate::draw::{self, text, Btn, Caption, Icon};
 use crate::notify::{self, SoundKind};
 use crate::theme::{hex, mix, rgba, Style, Theme};
-use eframe::egui::{self, Align2, Color32, Id, Key, Order, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2};
+use eframe::egui::{
+    self, Align2, Color32, Id, Key, Order, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder,
+    Vec2,
+};
 use weather::config::{Config, Favorite};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -109,7 +112,10 @@ impl Settings {
             notify_uv: flag("notify_uv", d.notify_uv),
             delivery: get("delivery").map(Delivery::parse).unwrap_or(d.delivery),
             sound: flag("sound", d.sound),
-            volume: get("volume").and_then(|v| v.parse::<f32>().ok()).map(|v| (v / 100.0).clamp(0.0, 1.0)).unwrap_or(d.volume),
+            volume: get("volume")
+                .and_then(|v| v.parse::<f32>().ok())
+                .map(|v| (v / 100.0).clamp(0.0, 1.0))
+                .unwrap_or(d.volume),
             alert_custom: flag("alert_custom", false),
             alert_path: get("alert_path").unwrap_or("").to_string(),
             info_custom: flag("info_custom", false),
@@ -118,8 +124,16 @@ impl Settings {
     }
 
     pub fn store(&self, cfg: &mut Config) {
-        cfg.units = self.units.map(|i| if i { "imperial".into() } else { "metric".into() });
-        cfg.clock = self.clock12.map(|c| if c { "12".into() } else { "24".into() });
+        cfg.units = self.units.map(|i| {
+            if i {
+                "imperial".into()
+            } else {
+                "metric".into()
+            }
+        });
+        cfg.clock = self
+            .clock12
+            .map(|c| if c { "12".into() } else { "24".into() });
         let mut put = |k: &str, v: String| {
             cfg.extra.insert(format!("gui.{k}"), v);
         };
@@ -162,11 +176,21 @@ pub struct Dialog {
     pub theme: usize,
     pub favorites: Vec<Favorite>,
     pub home: Option<Favorite>,
+    /// Mac window chrome and "Preferences" wording.
+    pub mac_platform: bool,
 }
 
 impl Dialog {
-    pub fn new() -> Self {
-        Dialog { open: false, tab: 0, draft: Settings::default(), theme: 0, favorites: Vec::new(), home: None }
+    pub fn new(mac_platform: bool) -> Self {
+        Dialog {
+            open: false,
+            tab: 0,
+            draft: Settings::default(),
+            theme: 0,
+            favorites: Vec::new(),
+            home: None,
+            mac_platform,
+        }
     }
 
     pub fn open_with(&mut self, s: &Settings, theme: usize, cfg: &Config, tab: usize) {
@@ -178,125 +202,336 @@ impl Dialog {
         self.home = cfg.home();
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, th: &Theme, themes: &[Theme], current: Option<&Favorite>) -> Vec<Action> {
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        th: &Theme,
+        themes: &[std::rc::Rc<Theme>],
+        current: Option<&Favorite>,
+    ) -> Vec<Action> {
         let mut actions = Vec::new();
         let screen = ctx.screen_rect();
-        egui::Area::new(Id::new("settings-modal")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            // Swallow clicks outside the dialog and dim the window.
-            let (scr, _) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(scr, 0, rgba(0x000000, 70));
-            let size = Vec2::new(660.0_f32.min(scr.width() - 20.0), 566.0_f32.min(scr.height() - 20.0));
-            let r = Rect::from_center_size(scr.center(), size);
-            let (client, close) = dialog_frame(ui, r, th, "Settings");
-            if close {
-                actions.push(Action::Cancel);
-            }
-            let p = ui.painter().clone();
-            let tc = fg(th);
+        egui::Area::new(Id::new("settings-modal"))
+            .order(Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                // Swallow clicks outside the dialog and dim the window.
+                let (scr, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(scr, 0, rgba(0x000000, 70));
+                let size = Vec2::new(
+                    660.0_f32.min(scr.width() - 20.0),
+                    566.0_f32.min(scr.height() - 20.0),
+                );
+                let r = Rect::from_center_size(scr.center(), size);
+                let (client, close) = if self.mac_platform || th.mac.is_some() {
+                    mac_dialog_frame(
+                        ui,
+                        r,
+                        th,
+                        if self.mac_platform {
+                            "Preferences"
+                        } else {
+                            "Settings"
+                        },
+                    )
+                } else {
+                    dialog_frame(ui, r, th, "Settings")
+                };
+                if close {
+                    actions.push(Action::Cancel);
+                }
+                let p = ui.painter().clone();
+                let tc = fg(th);
 
-            // Tabs
-            let names = ["General", "Locations", "Notifications", "Sounds"];
-            let tab_y = client.top() + 10.0;
-            let page = Rect::from_min_max(Pos2::new(client.left() + 10.0, tab_y + 23.0), Pos2::new(client.right() - 10.0, client.bottom() - 46.0));
-            page_bg(&p, page, th);
-            let mut x = client.left() + 12.0;
-            let mut sel = None;
-            for (i, n) in names.iter().enumerate() {
-                let w = draw::text_width(&p, n, 12.5, true) + 24.0;
-                let tr = Rect::from_min_size(Pos2::new(x, tab_y + 1.0), Vec2::new(w, 22.0));
-                if i != self.tab && draw::tab(ui, tr, Id::new(("set-tab", i)), n, false, th).clicked() {
-                    self.tab = i;
+                // Tabs
+                let names = ["General", "Locations", "Notifications", "Sounds"];
+                let tab_y = client.top() + 10.0;
+                let page = Rect::from_min_max(
+                    Pos2::new(client.left() + 10.0, tab_y + 23.0),
+                    Pos2::new(client.right() - 10.0, client.bottom() - 46.0),
+                );
+                page_bg(&p, page, th);
+                let mut x = client.left() + 12.0;
+                if th.mac == Some(crate::theme::Mac::BigSur) {
+                    // Big Sur segmented control: white selection pill on a grey track.
+                    let total: f32 = names
+                        .iter()
+                        .map(|n| draw::text_width(&p, n, 12.5, true) + 25.0)
+                        .sum();
+                    p.rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(x - 2.0, tab_y - 1.0),
+                            Vec2::new(total + 3.0, 25.0),
+                        ),
+                        draw::cr(8.0),
+                        hex(0xE3E3E8),
+                    );
                 }
-                if i == self.tab {
-                    sel = Some((tr, *n));
+                let mut sel = None;
+                for (i, n) in names.iter().enumerate() {
+                    let w = draw::text_width(&p, n, 12.5, true) + 24.0;
+                    let tr = Rect::from_min_size(Pos2::new(x, tab_y + 1.0), Vec2::new(w, 22.0));
+                    if i != self.tab
+                        && draw::tab(ui, tr, Id::new(("set-tab", i)), n, false, th).clicked()
+                    {
+                        self.tab = i;
+                    }
+                    if i == self.tab {
+                        sel = Some((tr, *n));
+                    }
+                    x += w + 1.0;
                 }
-                x += w + 1.0;
-            }
-            if let Some((tr, n)) = sel {
-                draw::tab(ui, tr.with_max_y(tr.bottom() + 1.5), Id::new(("set-tab-sel", n)), n, true, th);
-            }
-            let inner = page.shrink(14.0);
-            match self.tab {
-                0 => self.general(ui, inner, th, themes),
-                1 => self.locations(ui, inner, th, current, &mut actions),
-                2 => self.notifications(ui, inner, th, &mut actions),
-                _ => self.sounds(ui, inner, th, &mut actions),
-            }
+                if let Some((tr, n)) = sel {
+                    draw::tab(
+                        ui,
+                        tr.with_max_y(tr.bottom() + 1.5),
+                        Id::new(("set-tab-sel", n)),
+                        n,
+                        true,
+                        th,
+                    );
+                }
+                let inner = page.shrink(14.0);
+                match self.tab {
+                    0 => self.general(ui, inner, th, themes),
+                    1 => self.locations(ui, inner, th, current, &mut actions),
+                    2 => self.notifications(ui, inner, th, &mut actions),
+                    _ => self.sounds(ui, inner, th, &mut actions),
+                }
 
-            // Bottom buttons
-            let by = client.bottom() - 36.0;
-            let bw = 78.0;
-            let mut bx = client.right() - 12.0 - bw;
-            let mut btn = |ui: &mut Ui, label: &str, a: Action, actions: &mut Vec<Action>| {
-                let rr = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(bw, 25.0));
-                if draw::button(ui, rr, Id::new(("set-btn", label)), label, th, Btn::Normal).clicked() {
-                    actions.push(a);
-                }
-                bx -= bw + 8.0;
-            };
-            btn(ui, "Apply", Action::Apply, &mut actions);
-            btn(ui, "Cancel", Action::Cancel, &mut actions);
-            btn(ui, "OK", Action::Ok, &mut actions);
-            let path = weather::config::path().map(|p| p.display().to_string()).unwrap_or_default();
-            text(&p, Pos2::new(client.left() + 14.0, by + 12.5), Align2::LEFT_CENTER, &draw::fit(&p, &format!("Saved to {path}"), 11.0, false, client.width() - 3.0 * (bw + 8.0) - 30.0), 11.0, mix(tc, th.face, 0.4), false, th.shadow);
-        });
+                // Bottom buttons
+                let by = client.bottom() - 36.0;
+                let bw = 78.0;
+                let mut bx = client.right() - 12.0 - bw;
+                let mut btn = |ui: &mut Ui, label: &str, a: Action, actions: &mut Vec<Action>| {
+                    let rr = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(bw, 25.0));
+                    if draw::button(ui, rr, Id::new(("set-btn", label)), label, th, Btn::Normal)
+                        .clicked()
+                    {
+                        actions.push(a);
+                    }
+                    bx -= bw + 8.0;
+                };
+                btn(ui, "Apply", Action::Apply, &mut actions);
+                btn(ui, "Cancel", Action::Cancel, &mut actions);
+                btn(ui, "OK", Action::Ok, &mut actions);
+                let path = weather::config::path()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                text(
+                    &p,
+                    Pos2::new(client.left() + 14.0, by + 12.5),
+                    Align2::LEFT_CENTER,
+                    &draw::fit(
+                        &p,
+                        &format!("Saved to {path}"),
+                        11.0,
+                        false,
+                        client.width() - 3.0 * (bw + 8.0) - 30.0,
+                    ),
+                    11.0,
+                    mix(tc, th.face, 0.4),
+                    false,
+                    th.shadow,
+                );
+            });
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             actions.push(Action::Cancel);
         }
         actions
     }
 
-    fn general(&mut self, ui: &mut Ui, r: Rect, th: &Theme, themes: &[Theme]) {
+    fn general(&mut self, ui: &mut Ui, r: Rect, th: &Theme, themes: &[std::rc::Rc<Theme>]) {
         let p = ui.painter().clone();
         let d = &mut self.draft;
         let half = (r.width() - 12.0) / 2.0;
-        let g1 = group(&p, Rect::from_min_size(r.min, Vec2::new(half, 92.0)), "Units", th);
-        for (i, (label, v)) in [("Automatic (by country)", None), ("Imperial (°F, mph, inches)", Some(true)), ("Metric (°C, km/h, mm)", Some(false))].iter().enumerate() {
-            if draw::radio(ui, g1.min + Vec2::new(0.0, i as f32 * 21.0), Id::new(("units", i)), label, d.units == *v, th) {
+        let g1 = group(
+            &p,
+            Rect::from_min_size(r.min, Vec2::new(half, 92.0)),
+            "Units",
+            th,
+        );
+        for (i, (label, v)) in [
+            ("Automatic (by country)", None),
+            ("Imperial (°F, mph, inches)", Some(true)),
+            ("Metric (°C, km/h, mm)", Some(false)),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if draw::radio(
+                ui,
+                g1.min + Vec2::new(0.0, i as f32 * 21.0),
+                Id::new(("units", i)),
+                label,
+                d.units == *v,
+                th,
+            ) {
                 d.units = *v;
             }
         }
-        let g2 = group(&p, Rect::from_min_size(r.min + Vec2::new(half + 12.0, 0.0), Vec2::new(half, 92.0)), "Clock", th);
-        for (i, (label, v)) in [("Automatic (12-hour with imperial units)", None), ("12-hour (3:00 PM)", Some(true)), ("24-hour (15:00)", Some(false))].iter().enumerate() {
-            if draw::radio(ui, g2.min + Vec2::new(0.0, i as f32 * 21.0), Id::new(("clock", i)), label, d.clock12 == *v, th) {
+        let g2 = group(
+            &p,
+            Rect::from_min_size(r.min + Vec2::new(half + 12.0, 0.0), Vec2::new(half, 92.0)),
+            "Clock",
+            th,
+        );
+        for (i, (label, v)) in [
+            ("Automatic (12-hour with imperial units)", None),
+            ("12-hour (3:00 PM)", Some(true)),
+            ("24-hour (15:00)", Some(false)),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if draw::radio(
+                ui,
+                g2.min + Vec2::new(0.0, i as f32 * 21.0),
+                Id::new(("clock", i)),
+                label,
+                d.clock12 == *v,
+                th,
+            ) {
                 d.clock12 = *v;
             }
         }
-        let g3 = group(&p, Rect::from_min_size(r.min + Vec2::new(0.0, 104.0), Vec2::new(r.width(), 56.0)), "Automatic refresh", th);
+        let g3 = group(
+            &p,
+            Rect::from_min_size(r.min + Vec2::new(0.0, 104.0), Vec2::new(r.width(), 56.0)),
+            "Automatic refresh",
+            th,
+        );
         let mut x = g3.left();
-        for (i, (label, v)) in [("Off", 0), ("5 min", 5), ("10 min", 10), ("15 min", 15), ("30 min", 30), ("1 hour", 60)].iter().enumerate() {
-            if draw::radio(ui, Pos2::new(x, g3.top()), Id::new(("refresh", i)), label, d.refresh_mins == *v, th) {
+        for (i, (label, v)) in [
+            ("Off", 0),
+            ("5 min", 5),
+            ("10 min", 10),
+            ("15 min", 15),
+            ("30 min", 30),
+            ("1 hour", 60),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if draw::radio(
+                ui,
+                Pos2::new(x, g3.top()),
+                Id::new(("refresh", i)),
+                label,
+                d.refresh_mins == *v,
+                th,
+            ) {
                 d.refresh_mins = *v;
             }
             x += draw::text_width(&p, label, 12.5, false) + 40.0;
         }
-        let g4 = group(&p, Rect::from_min_size(r.min + Vec2::new(0.0, 172.0), Vec2::new(r.width(), 176.0)), "Theme", th);
-        let col_w = g4.width() / 4.0;
-        let groups = [("XP", "Windows XP"), ("Aero", "Windows Vista / 7"), ("Classic", "Windows 95"), ("Broadcast", "TV broadcast")];
-        for (c, (gid, gname)) in groups.iter().enumerate() {
+        let g4 = group(
+            &p,
+            Rect::from_min_size(r.min + Vec2::new(0.0, 172.0), Vec2::new(r.width(), 176.0)),
+            "Theme",
+            th,
+        );
+        // One column per style group present on this platform, in theme order.
+        let mut groups: Vec<&str> = Vec::new();
+        for t in themes {
+            if !groups.contains(&t.group) {
+                groups.push(t.group);
+            }
+        }
+        let col_w = g4.width() / groups.len().max(1) as f32;
+        let short = |g: &str| match g {
+            "XP" => "Windows XP",
+            "Aero" => "Windows Vista / 7",
+            "Classic" => "Windows 95",
+            "MacClassic" => "Classic Mac OS",
+            "MacOSX" => "Mac OS X",
+            "MacModern" => "Modern macOS",
+            _ => "TV broadcast",
+        };
+        for (c, gid) in groups.iter().enumerate() {
+            let gname = short(gid);
             let cx = g4.left() + c as f32 * col_w;
-            text(&p, Pos2::new(cx, g4.top()), Align2::LEFT_TOP, gname, 12.0, th_accent(th), true, th.shadow);
+            text(
+                &p,
+                Pos2::new(cx, g4.top()),
+                Align2::LEFT_TOP,
+                gname,
+                12.0,
+                th_accent(th),
+                true,
+                th.shadow,
+            );
             let mut y = g4.top() + 18.0;
             for (i, t) in themes.iter().enumerate().filter(|(_, t)| t.group == *gid) {
-                let label = t.name.replace("Classic 95 ", "").replace("Local Forecast ", "Forecast ");
-                if draw::radio(ui, Pos2::new(cx, y), Id::new(("theme-r", i)), &label, self.theme == i, th) {
+                let label = t
+                    .name
+                    .replace("Classic 95 ", "")
+                    .replace("Local Forecast ", "Forecast ");
+                let label = draw::fit(&p, &label, 12.5, false, col_w - 26.0);
+                if draw::radio(
+                    ui,
+                    Pos2::new(cx, y),
+                    Id::new(("theme-r", i)),
+                    &label,
+                    self.theme == i,
+                    th,
+                ) {
                     self.theme = i;
                 }
                 y += 19.0;
             }
         }
         let y = g4.bottom() + 22.0;
-        draw::checkbox(ui, Pos2::new(r.left(), y), Id::new("tooltips"), "Explain weather terms when you hover over them (tooltips)", &mut self.draft.tooltips, th);
-        draw::checkbox(ui, Pos2::new(r.left(), y + 22.0), Id::new("open-home"), "Open my home location when the app starts", &mut self.draft.open_home, th);
+        draw::checkbox(
+            ui,
+            Pos2::new(r.left(), y),
+            Id::new("tooltips"),
+            "Explain weather terms when you hover over them (tooltips)",
+            &mut self.draft.tooltips,
+            th,
+        );
+        draw::checkbox(
+            ui,
+            Pos2::new(r.left(), y + 22.0),
+            Id::new("open-home"),
+            "Open my home location when the app starts",
+            &mut self.draft.open_home,
+            th,
+        );
     }
 
-    fn locations(&mut self, ui: &mut Ui, r: Rect, th: &Theme, current: Option<&Favorite>, actions: &mut Vec<Action>) {
+    fn locations(
+        &mut self,
+        ui: &mut Ui,
+        r: Rect,
+        th: &Theme,
+        current: Option<&Favorite>,
+        actions: &mut Vec<Action>,
+    ) {
         let p = ui.painter().clone();
         let tc = fg(th);
-        let g1 = group(&p, Rect::from_min_size(r.min, Vec2::new(r.width(), 86.0)), "Home location", th);
+        let g1 = group(
+            &p,
+            Rect::from_min_size(r.min, Vec2::new(r.width(), 86.0)),
+            "Home location",
+            th,
+        );
         draw::draw_icon(&p, g1.min + Vec2::new(10.0, 10.0), 18.0, Icon::Home, tc);
-        let home = self.home.as_ref().map(|h| h.name.clone()).unwrap_or_else(|| "No home location set".into());
-        text(&p, g1.min + Vec2::new(26.0, 10.0), Align2::LEFT_CENTER, &draw::fit(&p, &home, 13.0, true, g1.width() - 30.0), 13.0, tc, true, th.shadow);
+        let home = self
+            .home
+            .as_ref()
+            .map(|h| h.name.clone())
+            .unwrap_or_else(|| "No home location set".into());
+        text(
+            &p,
+            g1.min + Vec2::new(26.0, 10.0),
+            Align2::LEFT_CENTER,
+            &draw::fit(&p, &home, 13.0, true, g1.width() - 30.0),
+            13.0,
+            tc,
+            true,
+            th.shadow,
+        );
         let by = g1.top() + 28.0;
         let cur_name = current.map(|c| c.name.split(',').next().unwrap_or("").trim().to_string());
         let set_label = match &cur_name {
@@ -304,10 +539,30 @@ impl Dialog {
             None => "Make current location my home".into(),
         };
         let sw = draw::text_width(&p, &set_label, 12.5, false) + 30.0;
-        if draw::icon_button(ui, Rect::from_min_size(Pos2::new(g1.left(), by), Vec2::new(sw + 20.0, 25.0)), Id::new("loc-sethome"), &set_label, Icon::Home, th).clicked() && current.is_some() {
+        if draw::icon_button(
+            ui,
+            Rect::from_min_size(Pos2::new(g1.left(), by), Vec2::new(sw + 20.0, 25.0)),
+            Id::new("loc-sethome"),
+            &set_label,
+            Icon::Home,
+            th,
+        )
+        .clicked()
+            && current.is_some()
+        {
             actions.push(Action::SetCurrentHome);
         }
-        if self.home.is_some() && draw::button(ui, Rect::from_min_size(Pos2::new(g1.left() + sw + 30.0, by), Vec2::new(96.0, 25.0)), Id::new("loc-clearhome"), "Clear home", th, Btn::Normal).clicked() {
+        if self.home.is_some()
+            && draw::button(
+                ui,
+                Rect::from_min_size(Pos2::new(g1.left() + sw + 30.0, by), Vec2::new(96.0, 25.0)),
+                Id::new("loc-clearhome"),
+                "Clear home",
+                th,
+                Btn::Normal,
+            )
+            .clicked()
+        {
             self.home = None;
         }
 
@@ -318,12 +573,33 @@ impl Dialog {
             None => "Add current location to favorites".into(),
         };
         let aw = draw::text_width(&p, &add_label, 12.5, false) + 50.0;
-        let already = current.map(|c| self.favorites.iter().any(|f| same_place(f, c))).unwrap_or(true);
-        if draw::icon_button(ui, Rect::from_min_size(g2.min, Vec2::new(aw, 25.0)), Id::new("loc-addfav"), &add_label, Icon::Star(true), th).clicked() && !already {
+        let already = current
+            .map(|c| self.favorites.iter().any(|f| same_place(f, c)))
+            .unwrap_or(true);
+        if draw::icon_button(
+            ui,
+            Rect::from_min_size(g2.min, Vec2::new(aw, 25.0)),
+            Id::new("loc-addfav"),
+            &add_label,
+            Icon::Star(true),
+            th,
+        )
+        .clicked()
+            && !already
+        {
             actions.push(Action::AddCurrentFavorite);
         }
         if already && current.is_some() {
-            text(&p, Pos2::new(g2.left() + aw + 10.0, g2.top() + 12.5), Align2::LEFT_CENTER, "(already a favorite)", 11.5, mix(tc, th.face, 0.4), false, th.shadow);
+            text(
+                &p,
+                Pos2::new(g2.left() + aw + 10.0, g2.top() + 12.5),
+                Align2::LEFT_CENTER,
+                "(already a favorite)",
+                11.5,
+                mix(tc, th.face, 0.4),
+                false,
+                th.shadow,
+            );
         }
         let list = Rect::from_min_max(Pos2::new(g2.left(), g2.top() + 34.0), g2.max);
         match th.style {
@@ -333,46 +609,101 @@ impl Dialog {
             }
             Style::Xp | Style::Aero => {
                 p.rect_filled(list, 0, Color32::WHITE);
-                p.rect_stroke(list, 0, Stroke::new(1.0_f32, hex(0x7F9DB9)), egui::StrokeKind::Inside);
+                p.rect_stroke(
+                    list,
+                    0,
+                    Stroke::new(1.0_f32, hex(0x7F9DB9)),
+                    egui::StrokeKind::Inside,
+                );
             }
             Style::Broadcast => {
                 p.rect_filled(list, draw::cr(5.0), rgba(0x000000, 60));
-                p.rect_stroke(list, draw::cr(5.0), Stroke::new(1.0_f32, th.page_border), egui::StrokeKind::Inside);
+                p.rect_stroke(
+                    list,
+                    draw::cr(5.0),
+                    Stroke::new(1.0_f32, th.page_border),
+                    egui::StrokeKind::Inside,
+                );
             }
         }
         if self.favorites.is_empty() {
-            text(&p, list.center(), Align2::CENTER_CENTER, "No favorites yet. Use the star button in the toolbar or the button above.", 12.0, mix(lt(th), th.face, 0.3), false, th.shadow);
+            text(
+                &p,
+                list.center(),
+                Align2::CENTER_CENTER,
+                "No favorites yet. Use the star button in the toolbar or the button above.",
+                12.0,
+                mix(lt(th), th.face, 0.3),
+                false,
+                th.shadow,
+            );
             return;
         }
         let mut op: Option<(usize, i32)> = None; // (index, -1 up / 1 down / 0 remove / 2 home)
         let lt = lt(th);
         ui.scope_builder(UiBuilder::new().max_rect(list.shrink(2.0)), |ui| {
-            ScrollArea::vertical().id_salt("fav-list").auto_shrink([false, false]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::ZERO;
-                let w = ui.available_width();
-                for (i, f) in self.favorites.iter().enumerate() {
-                    let (row, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover());
-                    let p = ui.painter();
-                    if resp.hovered() {
-                        p.rect_filled(row, 0, if th.style == Style::Broadcast { rgba(0xFFFFFF, 30) } else { hex(0xE8EEF9) });
-                    } else if i % 2 == 1 && th.style != Style::Broadcast {
-                        p.rect_filled(row, 0, hex(0xF6F7FB));
-                    }
-                    draw::star(p, Pos2::new(row.left() + 14.0, row.center().y), 7.0, true);
-                    let bx_w = [62.0, 26.0, 26.0, 66.0];
-                    let total: f32 = bx_w.iter().sum::<f32>() + 4.0 * 4.0;
-                    let name_w = row.width() - total - 40.0;
-                    text(p, Pos2::new(row.left() + 28.0, row.center().y), Align2::LEFT_CENTER, &draw::fit(p, &f.name, 12.5, false, name_w), 12.5, lt, false, th.shadow);
-                    let mut bx = row.right() - total;
-                    for (k, (label, code)) in [("Home", 2), ("▲", -1), ("▼", 1), ("Remove", 0)].iter().enumerate() {
-                        let br = Rect::from_min_size(Pos2::new(bx, row.top() + 4.0), Vec2::new(bx_w[k], 22.0));
-                        if draw::button(ui, br, Id::new(("fav-btn", i, k)), label, th, Btn::Normal).clicked() {
-                            op = Some((i, *code));
+            ScrollArea::vertical()
+                .id_salt("fav-list")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    let w = ui.available_width();
+                    for (i, f) in self.favorites.iter().enumerate() {
+                        let (row, resp) =
+                            ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover());
+                        let p = ui.painter();
+                        if resp.hovered() {
+                            p.rect_filled(
+                                row,
+                                0,
+                                if th.style == Style::Broadcast {
+                                    rgba(0xFFFFFF, 30)
+                                } else {
+                                    hex(0xE8EEF9)
+                                },
+                            );
+                        } else if i % 2 == 1 && th.style != Style::Broadcast {
+                            p.rect_filled(row, 0, hex(0xF6F7FB));
                         }
-                        bx += bx_w[k] + 4.0;
+                        draw::star(p, Pos2::new(row.left() + 14.0, row.center().y), 7.0, true);
+                        let bx_w = [62.0, 26.0, 26.0, 66.0];
+                        let total: f32 = bx_w.iter().sum::<f32>() + 4.0 * 4.0;
+                        let name_w = row.width() - total - 40.0;
+                        text(
+                            p,
+                            Pos2::new(row.left() + 28.0, row.center().y),
+                            Align2::LEFT_CENTER,
+                            &draw::fit(p, &f.name, 12.5, false, name_w),
+                            12.5,
+                            lt,
+                            false,
+                            th.shadow,
+                        );
+                        let mut bx = row.right() - total;
+                        for (k, (label, code)) in [("Home", 2), ("▲", -1), ("▼", 1), ("Remove", 0)]
+                            .iter()
+                            .enumerate()
+                        {
+                            let br = Rect::from_min_size(
+                                Pos2::new(bx, row.top() + 4.0),
+                                Vec2::new(bx_w[k], 22.0),
+                            );
+                            if draw::button(
+                                ui,
+                                br,
+                                Id::new(("fav-btn", i, k)),
+                                label,
+                                th,
+                                Btn::Normal,
+                            )
+                            .clicked()
+                            {
+                                op = Some((i, *code));
+                            }
+                            bx += bx_w[k] + 4.0;
+                        }
                     }
-                }
-            });
+                });
         });
         if let Some((i, code)) = op {
             match code {
@@ -390,51 +721,168 @@ impl Dialog {
     fn notifications(&mut self, ui: &mut Ui, r: Rect, th: &Theme, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
         let d = &mut self.draft;
-        let g1 = group(&p, Rect::from_min_size(r.min, Vec2::new(r.width(), 168.0)), "Notify me about", th);
+        let g1 = group(
+            &p,
+            Rect::from_min_size(r.min, Vec2::new(r.width(), 168.0)),
+            "Notify me about",
+            th,
+        );
         let mut y = g1.top();
-        draw::checkbox(ui, Pos2::new(g1.left(), y), Id::new("n-alerts"), "New weather alerts (watches, warnings, advisories; US locations)", &mut d.notify_alerts, th);
+        draw::checkbox(
+            ui,
+            Pos2::new(g1.left(), y),
+            Id::new("n-alerts"),
+            "New weather alerts (watches, warnings, advisories; US locations)",
+            &mut d.notify_alerts,
+            th,
+        );
         y += 24.0;
-        draw::checkbox(ui, Pos2::new(g1.left(), y), Id::new("n-rain"), "Rain or snow starting soon", &mut d.notify_rain, th);
+        draw::checkbox(
+            ui,
+            Pos2::new(g1.left(), y),
+            Id::new("n-rain"),
+            "Rain or snow starting soon",
+            &mut d.notify_rain,
+            th,
+        );
         y += 21.0;
         let ind = g1.left() + 22.0;
-        let lab = text(&p, Pos2::new(ind, y + 9.0), Align2::LEFT_CENTER, "Chance at least", 12.0, fg(th), false, th.shadow);
+        let lab = text(
+            &p,
+            Pos2::new(ind, y + 9.0),
+            Align2::LEFT_CENTER,
+            "Chance at least",
+            12.0,
+            fg(th),
+            false,
+            th.shadow,
+        );
         let mut x = lab.right() + 10.0;
         for (i, v) in [40u32, 60, 80].iter().enumerate() {
-            if draw::radio(ui, Pos2::new(x, y), Id::new(("thr", i)), &format!("{v}%"), d.rain_threshold == *v, th) {
+            if draw::radio(
+                ui,
+                Pos2::new(x, y),
+                Id::new(("thr", i)),
+                &format!("{v}%"),
+                d.rain_threshold == *v,
+                th,
+            ) {
                 d.rain_threshold = *v;
             }
             x += 60.0;
         }
-        let lab = text(&p, Pos2::new(x + 14.0, y + 9.0), Align2::LEFT_CENTER, "within", 12.0, fg(th), false, th.shadow);
+        let lab = text(
+            &p,
+            Pos2::new(x + 14.0, y + 9.0),
+            Align2::LEFT_CENTER,
+            "within",
+            12.0,
+            fg(th),
+            false,
+            th.shadow,
+        );
         let mut x = lab.right() + 10.0;
         for (i, v) in [1u32, 2, 3].iter().enumerate() {
-            let label = if *v == 1 { "1 hour".to_string() } else { format!("{v} hours") };
-            if draw::radio(ui, Pos2::new(x, y), Id::new(("lead", i)), &label, d.rain_hours == *v, th) {
+            let label = if *v == 1 {
+                "1 hour".to_string()
+            } else {
+                format!("{v} hours")
+            };
+            if draw::radio(
+                ui,
+                Pos2::new(x, y),
+                Id::new(("lead", i)),
+                &label,
+                d.rain_hours == *v,
+                th,
+            ) {
                 d.rain_hours = *v;
             }
             x += draw::text_width(&p, &label, 12.5, false) + 34.0;
         }
         y += 26.0;
-        draw::checkbox(ui, Pos2::new(g1.left(), y), Id::new("n-freeze"), "Freezing temperatures expected in the next 12 hours", &mut d.notify_freeze, th);
+        draw::checkbox(
+            ui,
+            Pos2::new(g1.left(), y),
+            Id::new("n-freeze"),
+            "Freezing temperatures expected in the next 12 hours",
+            &mut d.notify_freeze,
+            th,
+        );
         y += 24.0;
-        draw::checkbox(ui, Pos2::new(g1.left(), y), Id::new("n-uv"), "Very high UV index (8 or more) today", &mut d.notify_uv, th);
-        text(&p, Pos2::new(g1.left(), y + 26.0), Align2::LEFT_TOP, "Checked each time the forecast refreshes, for the location you are viewing.", 11.5, mix(fg(th), th.face, 0.35), false, th.shadow);
+        draw::checkbox(
+            ui,
+            Pos2::new(g1.left(), y),
+            Id::new("n-uv"),
+            "Very high UV index (8 or more) today",
+            &mut d.notify_uv,
+            th,
+        );
+        text(
+            &p,
+            Pos2::new(g1.left(), y + 26.0),
+            Align2::LEFT_TOP,
+            "Checked each time the forecast refreshes, for the location you are viewing.",
+            11.5,
+            mix(fg(th), th.face, 0.35),
+            false,
+            th.shadow,
+        );
 
-        let g2 = group(&p, Rect::from_min_size(Pos2::new(r.left(), g1.bottom() + 22.0), Vec2::new(r.width(), 120.0)), "Show notifications as", th);
+        let g2 = group(
+            &p,
+            Rect::from_min_size(
+                Pos2::new(r.left(), g1.bottom() + 22.0),
+                Vec2::new(r.width(), 120.0),
+            ),
+            "Show notifications as",
+            th,
+        );
         let opts = [
             (Delivery::BuiltIn, "Pop-ups inside this window"),
-            (Delivery::System, "System notifications (also appear when the window is minimised)"),
+            (
+                Delivery::System,
+                "System notifications (also appear when the window is minimised)",
+            ),
             (Delivery::Both, "Both"),
             (Delivery::Off, "Don't show notifications"),
         ];
         for (i, (v, label)) in opts.iter().enumerate() {
-            if draw::radio(ui, g2.min + Vec2::new(0.0, i as f32 * 21.0), Id::new(("deliv", i)), label, d.delivery == *v, th) {
+            if draw::radio(
+                ui,
+                g2.min + Vec2::new(0.0, i as f32 * 21.0),
+                Id::new(("deliv", i)),
+                label,
+                d.delivery == *v,
+                th,
+            ) {
                 d.delivery = *v;
             }
         }
         let note = notify::native_description();
-        text(&p, Pos2::new(r.left(), g2.bottom() + 20.0), Align2::LEFT_TOP, &draw::fit(&p, note, 11.5, false, r.width()), 11.5, mix(fg(th), th.face, 0.35), false, th.shadow);
-        if draw::button(ui, Rect::from_min_size(Pos2::new(r.left(), r.bottom() - 26.0), Vec2::new(170.0, 25.0)), Id::new("test-note"), "Send test notification", th, Btn::Normal).clicked() {
+        text(
+            &p,
+            Pos2::new(r.left(), g2.bottom() + 20.0),
+            Align2::LEFT_TOP,
+            &draw::fit(&p, note, 11.5, false, r.width()),
+            11.5,
+            mix(fg(th), th.face, 0.35),
+            false,
+            th.shadow,
+        );
+        if draw::button(
+            ui,
+            Rect::from_min_size(
+                Pos2::new(r.left(), r.bottom() - 26.0),
+                Vec2::new(170.0, 25.0),
+            ),
+            Id::new("test-note"),
+            "Send test notification",
+            th,
+            Btn::Normal,
+        )
+        .clicked()
+        {
             actions.push(Action::TestNotification);
         }
     }
@@ -443,26 +891,88 @@ impl Dialog {
         let p = ui.painter().clone();
         let tc = fg(th);
         let d = &mut self.draft;
-        draw::checkbox(ui, r.min, Id::new("snd-on"), "Play a sound with notifications", &mut d.sound, th);
+        draw::checkbox(
+            ui,
+            r.min,
+            Id::new("snd-on"),
+            "Play a sound with notifications",
+            &mut d.sound,
+            th,
+        );
         let vy = r.top() + 34.0;
-        text(&p, Pos2::new(r.left(), vy + 10.0), Align2::LEFT_CENTER, "Volume", 12.5, tc, false, th.shadow);
-        draw::draw_icon(&p, Pos2::new(r.left() + 62.0, vy + 10.0), 16.0, Icon::Speaker, tc);
-        draw::slider(ui, Rect::from_min_size(Pos2::new(r.left() + 78.0, vy), Vec2::new(260.0, 22.0)), Id::new("vol"), &mut d.volume, th);
-        text(&p, Pos2::new(r.left() + 348.0, vy + 10.0), Align2::LEFT_CENTER, &format!("{:.0}%", d.volume * 100.0), 12.5, tc, true, th.shadow);
+        text(
+            &p,
+            Pos2::new(r.left(), vy + 10.0),
+            Align2::LEFT_CENTER,
+            "Volume",
+            12.5,
+            tc,
+            false,
+            th.shadow,
+        );
+        draw::draw_icon(
+            &p,
+            Pos2::new(r.left() + 62.0, vy + 10.0),
+            16.0,
+            Icon::Speaker,
+            tc,
+        );
+        draw::slider(
+            ui,
+            Rect::from_min_size(Pos2::new(r.left() + 78.0, vy), Vec2::new(260.0, 22.0)),
+            Id::new("vol"),
+            &mut d.volume,
+            th,
+        );
+        text(
+            &p,
+            Pos2::new(r.left() + 348.0, vy + 10.0),
+            Align2::LEFT_CENTER,
+            &format!("{:.0}%", d.volume * 100.0),
+            12.5,
+            tc,
+            true,
+            th.shadow,
+        );
 
         let style_name = notify::default_sound_name(th.style);
         let mut y = vy + 42.0;
-        for (kind, title) in [(SoundKind::Alert, "Alert sound (warnings and other severe alerts)"), (SoundKind::Info, "Notification sound (everything else)")] {
-            let g = group(&p, Rect::from_min_size(Pos2::new(r.left(), y), Vec2::new(r.width(), 96.0)), title, th);
+        for (kind, title) in [
+            (
+                SoundKind::Alert,
+                "Alert sound (warnings and other severe alerts)",
+            ),
+            (SoundKind::Info, "Notification sound (everything else)"),
+        ] {
+            let g = group(
+                &p,
+                Rect::from_min_size(Pos2::new(r.left(), y), Vec2::new(r.width(), 96.0)),
+                title,
+                th,
+            );
             let (custom, path) = match kind {
                 SoundKind::Alert => (&mut d.alert_custom, &mut d.alert_path),
                 SoundKind::Info => (&mut d.info_custom, &mut d.info_path),
             };
             let tag = kind as u8;
-            if draw::radio(ui, g.min, Id::new(("snd-def", tag)), &format!("Theme default: {}", style_name(kind)), !*custom, th) {
+            if draw::radio(
+                ui,
+                g.min,
+                Id::new(("snd-def", tag)),
+                &format!("Theme default: {}", style_name(kind)),
+                !*custom,
+                th,
+            ) {
                 *custom = false;
             }
-            if draw::radio(ui, g.min + Vec2::new(0.0, 26.0), Id::new(("snd-cus", tag)), "Custom file:", *custom, th) {
+            if draw::radio(
+                ui,
+                g.min + Vec2::new(0.0, 26.0),
+                Id::new(("snd-cus", tag)),
+                "Custom file:",
+                *custom,
+                th,
+            ) {
                 *custom = true;
             }
             let fx = g.left() + 110.0;
@@ -471,17 +981,56 @@ impl Dialog {
             if draw::text_field(ui, fr, th, path, "Choose a WAV, MP3, OGG or FLAC file").changed() {
                 *custom = true;
             }
-            if draw::button(ui, Rect::from_min_size(Pos2::new(fr.right() + 6.0, fr.top()), Vec2::new(86.0, 24.0)), Id::new(("browse", tag)), "Browse...", th, Btn::Normal).clicked() {
+            if draw::button(
+                ui,
+                Rect::from_min_size(Pos2::new(fr.right() + 6.0, fr.top()), Vec2::new(86.0, 24.0)),
+                Id::new(("browse", tag)),
+                "Browse...",
+                th,
+                Btn::Normal,
+            )
+            .clicked()
+            {
                 actions.push(Action::Browse(kind));
             }
-            if draw::icon_button(ui, Rect::from_min_size(Pos2::new(fr.right() + 98.0, fr.top()), Vec2::new(86.0, 24.0)), Id::new(("test", tag)), "Test", Icon::Speaker, th).clicked() {
+            if draw::icon_button(
+                ui,
+                Rect::from_min_size(
+                    Pos2::new(fr.right() + 98.0, fr.top()),
+                    Vec2::new(86.0, 24.0),
+                ),
+                Id::new(("test", tag)),
+                "Test",
+                Icon::Speaker,
+                th,
+            )
+            .clicked()
+            {
                 actions.push(Action::TestSound(kind));
             }
             y = g.bottom() + 24.0;
         }
-        text(&p, Pos2::new(r.left(), y - 6.0), Align2::LEFT_TOP, "Theme defaults are original sounds generated by the app to match each style.", 11.5, mix(tc, th.face, 0.35), false, th.shadow);
+        text(
+            &p,
+            Pos2::new(r.left(), y - 6.0),
+            Align2::LEFT_TOP,
+            "Theme defaults are original sounds generated by the app to match each style.",
+            11.5,
+            mix(tc, th.face, 0.35),
+            false,
+            th.shadow,
+        );
         if let Some(e) = notify::last_sound_error() {
-            text(&p, Pos2::new(r.left(), y + 12.0), Align2::LEFT_TOP, &draw::fit(&p, &format!("Sound error: {e}"), 11.5, true, r.width()), 11.5, hex(0xC0392B), true, None);
+            text(
+                &p,
+                Pos2::new(r.left(), y + 12.0),
+                Align2::LEFT_TOP,
+                &draw::fit(&p, &format!("Sound error: {e}"), 11.5, true, r.width()),
+                11.5,
+                hex(0xC0392B),
+                true,
+                None,
+            );
         }
     }
 }
@@ -519,11 +1068,21 @@ fn page_bg(p: &egui::Painter, page: Rect, th: &Theme) {
         }
         Style::Xp | Style::Aero => {
             draw::vgrad(p, page, [0.0; 4], &th.page);
-            p.rect_stroke(page, 0, Stroke::new(1.0_f32, th.page_border), egui::StrokeKind::Inside);
+            p.rect_stroke(
+                page,
+                0,
+                Stroke::new(1.0_f32, th.page_border),
+                egui::StrokeKind::Inside,
+            );
         }
         Style::Broadcast => {
             p.rect_filled(page, draw::cr(6.0), rgba(0x000000, 50));
-            p.rect_stroke(page, draw::cr(6.0), Stroke::new(1.0_f32, th.page_border), egui::StrokeKind::Inside);
+            p.rect_stroke(
+                page,
+                draw::cr(6.0),
+                Stroke::new(1.0_f32, th.page_border),
+                egui::StrokeKind::Inside,
+            );
         }
     }
 }
@@ -534,40 +1093,206 @@ fn group(p: &egui::Painter, rect: Rect, title: &str, th: &Theme) -> Rect {
     match th.style {
         Style::Xp => {
             let frame = Rect::from_min_max(rect.min + Vec2::new(0.0, 7.0), rect.max);
-            p.rect_stroke(frame, draw::cr(4.0), Stroke::new(1.0_f32, hex(0xD0D0BF)), egui::StrokeKind::Inside);
+            p.rect_stroke(
+                frame,
+                draw::cr(4.0),
+                Stroke::new(1.0_f32, hex(0xD0D0BF)),
+                egui::StrokeKind::Inside,
+            );
             let tw = draw::text_width(p, title, 12.0, false);
-            p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(7.0, 0.0), Vec2::new(tw + 8.0, 15.0)), 0, th.page[1].1);
-            text(p, rect.min + Vec2::new(11.0, 0.0), Align2::LEFT_TOP, title, 12.0, hex(0x0046D5), false, None);
-            Rect::from_min_max(rect.min + Vec2::new(12.0, 22.0), rect.max - Vec2::new(12.0, 8.0))
+            p.rect_filled(
+                Rect::from_min_size(rect.min + Vec2::new(7.0, 0.0), Vec2::new(tw + 8.0, 15.0)),
+                0,
+                th.page[1].1,
+            );
+            text(
+                p,
+                rect.min + Vec2::new(11.0, 0.0),
+                Align2::LEFT_TOP,
+                title,
+                12.0,
+                hex(0x0046D5),
+                false,
+                None,
+            );
+            Rect::from_min_max(
+                rect.min + Vec2::new(12.0, 22.0),
+                rect.max - Vec2::new(12.0, 8.0),
+            )
         }
         _ => draw::group_box(p, rect, title, th),
     }
 }
 
+/// Mac-style dialog window: traffic-light close button, centred title.
+fn mac_dialog_frame(ui: &mut Ui, r: Rect, th: &Theme, title: &str) -> (Rect, bool) {
+    use crate::theme::Mac;
+    let p = ui.painter().clone();
+    let era = th.mac;
+    let rad = match era {
+        Some(Mac::Platinum) => 0.0,
+        Some(Mac::BigSur) => 10.0,
+        _ => 7.0,
+    };
+    p.rect_filled(
+        r.translate(Vec2::new(0.0, 8.0)),
+        draw::cr(rad + 4.0),
+        rgba(0x000000, 60),
+    );
+    let body = match era {
+        Some(_) => th.body.clone(),
+        None => th.body.clone(),
+    };
+    draw::vgrad(&p, r, [rad; 4], &body);
+    let tr = Rect::from_min_size(
+        r.min,
+        Vec2::new(
+            r.width(),
+            if era == Some(Mac::Platinum) {
+                22.0
+            } else {
+                26.0
+            },
+        ),
+    );
+    if era == Some(Mac::Platinum) {
+        p.rect_filled(tr, 0, th.face);
+        draw::bevel(&p, tr, true, th);
+        for i in 0..6 {
+            let y = tr.top() + 5.0 + i as f32 * 2.0;
+            p.line_segment(
+                [
+                    Pos2::new(tr.left() + 26.0, y),
+                    Pos2::new(tr.right() - 8.0, y),
+                ],
+                Stroke::new(1.0_f32, hex(0x9A9A9A)),
+            );
+            p.line_segment(
+                [
+                    Pos2::new(tr.left() + 26.0, y + 1.0),
+                    Pos2::new(tr.right() - 8.0, y + 1.0),
+                ],
+                Stroke::new(1.0_f32, Color32::WHITE),
+            );
+        }
+    } else {
+        draw::vgrad(&p, tr, [rad, rad, 0.0, 0.0], &th.title);
+        if era == Some(Mac::Aqua) {
+            draw::pinstripes(&p, tr);
+        }
+        p.line_segment(
+            [tr.left_bottom(), tr.right_bottom()],
+            Stroke::new(1.0_f32, rgba(0x000000, 80)),
+        );
+    }
+    let client = Rect::from_min_max(
+        Pos2::new(r.left() + 1.0, tr.bottom()),
+        r.max - Vec2::splat(1.0),
+    );
+    if era == Some(Mac::Aqua) {
+        draw::pinstripes(&p, client);
+    }
+    let tw = draw::text_width(&p, title, 13.0, era == Some(Mac::Platinum));
+    if era == Some(Mac::Platinum) {
+        p.rect_filled(
+            Rect::from_center_size(tr.center(), Vec2::new(tw + 16.0, 16.0)),
+            0,
+            th.face,
+        );
+    }
+    text(
+        &p,
+        tr.center(),
+        Align2::CENTER_CENTER,
+        title,
+        13.0,
+        th.title_text,
+        era.is_none() || era == Some(Mac::Platinum),
+        if era.is_none() { th.shadow } else { None },
+    );
+    let cr = Rect::from_center_size(
+        Pos2::new(tr.left() + 16.0, tr.center().y),
+        Vec2::splat(13.0),
+    );
+    let close = if era == Some(Mac::Platinum) {
+        draw::caption_button(ui, cr, Id::new("dlg-close"), Caption::Close, th).clicked()
+    } else {
+        let resp = ui.interact(cr, Id::new("dlg-close"), Sense::click());
+        let glossy = era
+            .map(|m| matches!(m, Mac::Aqua | Mac::Leopard))
+            .unwrap_or(true);
+        draw::traffic_light(
+            &p,
+            cr,
+            Caption::Close,
+            glossy,
+            th.id == "mac-graphite",
+            resp.hovered(),
+            resp.is_pointer_button_down_on(),
+        );
+        resp.clicked()
+    };
+    p.rect_stroke(
+        r,
+        draw::cr(rad),
+        Stroke::new(1.0_f32, rgba(0x000000, 110)),
+        egui::StrokeKind::Inside,
+    );
+    (client, close)
+}
+
 /// Small themed window frame for dialogs. Returns (client rect, close clicked).
 fn dialog_frame(ui: &mut Ui, r: Rect, th: &Theme, title: &str) -> (Rect, bool) {
     let p = ui.painter().clone();
-    p.rect_filled(r.translate(Vec2::new(5.0, 6.0)), draw::cr(8.0), rgba(0x000000, 70));
+    p.rect_filled(
+        r.translate(Vec2::new(5.0, 6.0)),
+        draw::cr(8.0),
+        rgba(0x000000, 70),
+    );
     let (client, title_r, bs) = match th.style {
         Style::Classic => {
             p.rect_filled(r, 0, th.face);
             draw::bevel(&p, r, true, th);
-            let tr = Rect::from_min_size(r.min + Vec2::splat(4.0), Vec2::new(r.width() - 8.0, 20.0));
+            let tr =
+                Rect::from_min_size(r.min + Vec2::splat(4.0), Vec2::new(r.width() - 8.0, 20.0));
             draw::vgrad(&p, tr, [0.0; 4], &th.title);
-            (Rect::from_min_max(Pos2::new(r.left() + 4.0, tr.bottom() + 2.0), r.max - Vec2::splat(4.0)), tr, Vec2::new(16.0, 14.0))
+            (
+                Rect::from_min_max(
+                    Pos2::new(r.left() + 4.0, tr.bottom() + 2.0),
+                    r.max - Vec2::splat(4.0),
+                ),
+                tr,
+                Vec2::new(16.0, 14.0),
+            )
         }
         Style::Aero => {
             draw::aero_glass(&p, r, 8.0, th);
             let tr = Rect::from_min_size(r.min, Vec2::new(r.width(), 28.0));
-            let client = Rect::from_min_max(Pos2::new(r.left() + 7.0, tr.bottom()), r.max - Vec2::splat(7.0));
-            p.rect_stroke(client.expand(1.0), 0, Stroke::new(1.0_f32, rgba(0x000000, 110)), egui::StrokeKind::Inside);
+            let client = Rect::from_min_max(
+                Pos2::new(r.left() + 7.0, tr.bottom()),
+                r.max - Vec2::splat(7.0),
+            );
+            p.rect_stroke(
+                client.expand(1.0),
+                0,
+                Stroke::new(1.0_f32, rgba(0x000000, 110)),
+                egui::StrokeKind::Inside,
+            );
             (client, tr, Vec2::new(43.0, 19.0))
         }
         _ => {
-            draw::vgrad(&p, r, [8.0, 8.0, 0.0, 0.0], &[(0.0, th.frame), (1.0, mix(th.frame, Color32::BLACK, 0.15))]);
+            draw::vgrad(
+                &p,
+                r,
+                [8.0, 8.0, 0.0, 0.0],
+                &[(0.0, th.frame), (1.0, mix(th.frame, Color32::BLACK, 0.15))],
+            );
             let tr = Rect::from_min_size(r.min, Vec2::new(r.width(), 28.0));
             draw::vgrad(&p, tr, [8.0, 8.0, 0.0, 0.0], &th.title);
-            let client = Rect::from_min_max(Pos2::new(r.left() + 3.0, tr.bottom()), r.max - Vec2::splat(3.0));
+            let client = Rect::from_min_max(
+                Pos2::new(r.left() + 3.0, tr.bottom()),
+                r.max - Vec2::splat(3.0),
+            );
             (client, tr, Vec2::new(21.0, 21.0))
         }
     };
@@ -582,14 +1307,50 @@ fn dialog_frame(ui: &mut Ui, r: Rect, th: &Theme, title: &str) -> (Rect, bool) {
         _ if th.id == "xp-silver" => None,
         _ => Some(mix(th.title_mid(), Color32::BLACK, 0.45)),
     };
-    draw::draw_icon(&p, Pos2::new(title_r.left() + 14.0, title_r.center().y), 16.0, Icon::Gear, th.title_mid());
+    draw::draw_icon(
+        &p,
+        Pos2::new(title_r.left() + 14.0, title_r.center().y),
+        16.0,
+        Icon::Gear,
+        th.title_mid(),
+    );
     if th.style == Style::Aero {
-        draw::glow_text(&p, Pos2::new(title_r.left() + 30.0, title_r.center().y), Align2::LEFT_CENTER, title, 13.0, false);
+        draw::glow_text(
+            &p,
+            Pos2::new(title_r.left() + 30.0, title_r.center().y),
+            Align2::LEFT_CENTER,
+            title,
+            13.0,
+            false,
+        );
     } else {
-        text(&p, Pos2::new(title_r.left() + 28.0, title_r.center().y), Align2::LEFT_CENTER, title, if th.style == Style::Classic { 12.0 } else { 13.0 }, th.title_text, true, shadow);
+        text(
+            &p,
+            Pos2::new(title_r.left() + 28.0, title_r.center().y),
+            Align2::LEFT_CENTER,
+            title,
+            if th.style == Style::Classic {
+                12.0
+            } else {
+                13.0
+            },
+            th.title_text,
+            true,
+            shadow,
+        );
     }
-    let cy = if th.style == Style::Aero { title_r.top() + 1.0 } else { title_r.center().y - bs.y / 2.0 };
-    let cr = Rect::from_min_size(Pos2::new(title_r.right() - bs.x - if th.style == Style::Aero { 7.0 } else { 5.0 }, cy), bs);
+    let cy = if th.style == Style::Aero {
+        title_r.top() + 1.0
+    } else {
+        title_r.center().y - bs.y / 2.0
+    };
+    let cr = Rect::from_min_size(
+        Pos2::new(
+            title_r.right() - bs.x - if th.style == Style::Aero { 7.0 } else { 5.0 },
+            cy,
+        ),
+        bs,
+    );
     let close = draw::caption_button(ui, cr, Id::new("dlg-close"), Caption::Close, th).clicked();
     (client, close)
 }

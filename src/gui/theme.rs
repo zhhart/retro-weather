@@ -17,12 +17,44 @@ pub enum Style {
     Aero,
 }
 
+/// macOS era; changes window chrome and controls on top of the base style.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mac {
+    /// Mac OS 8 / 9 "Platinum" (1997-2001)
+    Platinum,
+    /// Mac OS X 10.0-10.4 "Aqua" (2001-2005)
+    Aqua,
+    /// Mac OS X 10.5-10.9 unified grey (2007-2013)
+    Leopard,
+    /// OS X 10.10-10.15 flat (2014-2019)
+    Yosemite,
+    /// macOS 11+ (2020-)
+    BigSur,
+}
+
+/// Which icon renderer a theme uses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IconSet {
+    Xp,
+    Aero,
+    /// Windows 95-style pixel art (VGA palette)
+    Pixel,
+    /// Mac OS 8-style pixel art (softer Mac palette)
+    PixelMac,
+    Broadcast,
+    /// Flat, SF Symbols-like icons (Yosemite and later)
+    Flat,
+}
+
 /// Human-readable name for a theme group id.
 pub fn group_label(group: &str) -> &'static str {
     match group {
         "XP" => "Windows XP style",
         "Aero" => "Windows Vista / 7 style",
         "Classic" => "Windows 95 style",
+        "MacClassic" => "Classic Mac OS",
+        "MacOSX" => "Mac OS X",
+        "MacModern" => "Modern macOS",
         _ => "TV weather broadcast style",
     }
 }
@@ -33,6 +65,8 @@ pub struct Theme {
     pub name: &'static str,
     pub group: &'static str,
     pub style: Style,
+    pub mac: Option<Mac>,
+    pub icons: IconSet,
 
     // Window chrome
     pub title: Stops,
@@ -129,7 +163,12 @@ fn two(a: u32, b: u32) -> Stops {
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     // Colours are premultiplied, so a straight lerp of all channels is correct.
-    Color32::from_rgba_premultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
+    Color32::from_rgba_premultiplied(
+        l(a.r(), b.r()),
+        l(a.g(), b.g()),
+        l(a.b(), b.b()),
+        l(a.a(), b.a()),
+    )
 }
 
 /// Palette for one XP colour scheme.
@@ -156,6 +195,8 @@ fn xp(p: XpPalette) -> Theme {
         name: p.name,
         group: "XP",
         style: Style::Xp,
+        mac: None,
+        icons: IconSet::Xp,
         title: vec![
             (0.0, hex(t[0])),
             (0.09, hex(t[1])),
@@ -166,7 +207,11 @@ fn xp(p: XpPalette) -> Theme {
         title_text: hex(p.title_text),
         frame: hex(p.frame),
         body: flat(hex(0xECE9D8)),
-        toolbar: vec![(0.0, hex(0xFAF9F4)), (0.6, hex(0xF1EFE2)), (1.0, hex(0xE3E0CF))],
+        toolbar: vec![
+            (0.0, hex(0xFAF9F4)),
+            (0.6, hex(0xF1EFE2)),
+            (1.0, hex(0xE3E0CF)),
+        ],
         pane: two(p.pane.0, p.pane.1),
         group_head: two(0xFFFFFF, p.group_head_end),
         group_head_text: hex(p.group_head_text),
@@ -184,15 +229,28 @@ fn xp(p: XpPalette) -> Theme {
         shadow: None,
         pane_text: hex(0x1A1A1A),
         pane_dim: hex(0x4A4A4A),
-        header_row: vec![(0.0, hex(0xFFFFFF)), (0.85, hex(0xEBEAE2)), (1.0, hex(0xD6D2C2))],
+        header_row: vec![
+            (0.0, hex(0xFFFFFF)),
+            (0.85, hex(0xEBEAE2)),
+            (1.0, hex(0xD6D2C2)),
+        ],
         header_text: hex(0x000000),
         row_alt: hex(0xF4F6FB),
         hover: hex(0x316AC5),
         hover_text: hex(0xFFFFFF),
-        button: vec![(0.0, hex(0xFFFFFF)), (0.55, hex(0xF3F2EC)), (0.9, hex(0xE2DED3)), (1.0, hex(0xD6D0C5))],
+        button: vec![
+            (0.0, hex(0xFFFFFF)),
+            (0.55, hex(0xF3F2EC)),
+            (0.9, hex(0xE2DED3)),
+            (1.0, hex(0xD6D0C5)),
+        ],
         button_border: hex(0x003C74),
         button_text: hex(0x000000),
-        go: vec![(0.0, hex(0xB6E6A6)), (0.45, hex(0x5DBE4D)), (1.0, hex(0x2E8B2E))],
+        go: vec![
+            (0.0, hex(0xB6E6A6)),
+            (0.45, hex(0x5DBE4D)),
+            (1.0, hex(0x2E8B2E)),
+        ],
         go_border: hex(0x24692A),
         go_text: hex(0xFFFFFF),
         hot: hex(0xF8B330),
@@ -220,18 +278,39 @@ fn xp(p: XpPalette) -> Theme {
 }
 
 /// Windows 95-style scheme from a face colour, title colour and accent.
-fn classic(id: &'static str, name: &'static str, face: u32, title: u32, title_text: u32, accent: u32) -> Theme {
+fn classic(
+    id: &'static str,
+    name: &'static str,
+    face: u32,
+    title: u32,
+    title_text: u32,
+    accent: u32,
+) -> Theme {
     let f = hex(face);
     let white = hex(0xFFFFFF);
     let black = hex(0x000000);
-    let hi = if face == 0xC0C0C0 { white } else { mix(f, white, 0.7) };
-    let light = if face == 0xC0C0C0 { hex(0xDFDFDF) } else { mix(f, white, 0.35) };
-    let shade = if face == 0xC0C0C0 { hex(0x808080) } else { mix(f, black, 0.42) };
+    let hi = if face == 0xC0C0C0 {
+        white
+    } else {
+        mix(f, white, 0.7)
+    };
+    let light = if face == 0xC0C0C0 {
+        hex(0xDFDFDF)
+    } else {
+        mix(f, white, 0.35)
+    };
+    let shade = if face == 0xC0C0C0 {
+        hex(0x808080)
+    } else {
+        mix(f, black, 0.42)
+    };
     Theme {
         id,
         name,
         group: "Classic",
         style: Style::Classic,
+        mac: None,
+        icons: IconSet::Pixel,
         title: flat(hex(title)),
         title_text: hex(title_text),
         frame: f,
@@ -296,17 +375,35 @@ fn aero(id: &'static str, name: &'static str, glass: u32, glass_dark: u32, brigh
     let gd = hex(glass_dark);
     let white = hex(0xFFFFFF);
     let a = |c: Color32, alpha: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha);
-    let two_tone = |a0: u32, a1: u32, b0: u32, b1: u32| vec![(0.0, hex(a0)), (0.5, hex(a1)), (0.5, hex(b0)), (1.0, hex(b1))];
+    let two_tone = |a0: u32, a1: u32, b0: u32, b1: u32| {
+        vec![
+            (0.0, hex(a0)),
+            (0.5, hex(a1)),
+            (0.5, hex(b0)),
+            (1.0, hex(b1)),
+        ]
+    };
     Theme {
         id,
         name,
         group: "Aero",
         style: Style::Aero,
-        title: vec![(0.0, a(mix(g, white, bright), 225)), (0.45, a(mix(g, white, bright * 0.35), 212)), (1.0, a(gd, 218))],
+        mac: None,
+        icons: IconSet::Aero,
+        title: vec![
+            (0.0, a(mix(g, white, bright), 225)),
+            (0.45, a(mix(g, white, bright * 0.35), 212)),
+            (1.0, a(gd, 218)),
+        ],
         title_text: hex(0x000000),
         frame: a(g, 215),
         body: vec![(0.0, hex(0xF7FAFE)), (1.0, hex(0xEDF2F9))],
-        toolbar: vec![(0.0, hex(0xFBFCFE)), (0.48, hex(0xEDF2F9)), (0.5, hex(0xE2EAF4)), (1.0, hex(0xD6E1EF))],
+        toolbar: vec![
+            (0.0, hex(0xFBFCFE)),
+            (0.48, hex(0xEDF2F9)),
+            (0.5, hex(0xE2EAF4)),
+            (1.0, hex(0xD6E1EF)),
+        ],
         pane: vec![(0.0, hex(0xF5F9FE)), (1.0, hex(0xE4ECF7))],
         group_head: vec![(0.0, hex(0xFFFFFF)), (1.0, hex(0xEEF4FB))],
         group_head_text: hex(0x1E395B),
@@ -376,17 +473,31 @@ struct CastPalette {
 
 fn broadcast(p: CastPalette) -> Theme {
     let white = hex(0xFFFFFF);
-    let head = vec![(0.0, hex(p.head[0])), (0.5, hex(p.head[1])), (1.0, hex(p.head[2]))];
+    let head = vec![
+        (0.0, hex(p.head[0])),
+        (0.5, hex(p.head[1])),
+        (1.0, hex(p.head[2])),
+    ];
     let panel = vec![(0.0, rgba(p.panel.0, 235)), (1.0, rgba(p.panel.1, 235))];
     Theme {
         id: p.id,
         name: p.name,
         group: "Broadcast",
         style: Style::Broadcast,
-        title: vec![(0.0, hex(p.title[0])), (0.5, hex(p.title[1])), (1.0, hex(p.title[2]))],
+        mac: None,
+        icons: IconSet::Broadcast,
+        title: vec![
+            (0.0, hex(p.title[0])),
+            (0.5, hex(p.title[1])),
+            (1.0, hex(p.title[2])),
+        ],
         title_text: white,
         frame: hex(p.title[2]),
-        body: vec![(0.0, hex(p.bg[0])), (0.55, hex(p.bg[1])), (1.0, hex(p.bg[2]))],
+        body: vec![
+            (0.0, hex(p.bg[0])),
+            (0.55, hex(p.bg[1])),
+            (1.0, hex(p.bg[2])),
+        ],
         toolbar: vec![(0.0, rgba(0x000000, 90)), (1.0, rgba(0x000000, 40))],
         pane: vec![(0.0, rgba(0x000000, 0)), (1.0, rgba(0x000000, 0))],
         group_head: head.clone(),
@@ -410,7 +521,11 @@ fn broadcast(p: CastPalette) -> Theme {
         row_alt: rgba(0xFFFFFF, 18),
         hover: rgba(0xFFFFFF, 50),
         hover_text: white,
-        button: vec![(0.0, hex(0x7FA6F5)), (0.5, hex(0x3D68D8)), (1.0, hex(0x1D3F9E))],
+        button: vec![
+            (0.0, hex(0x7FA6F5)),
+            (0.5, hex(0x3D68D8)),
+            (1.0, hex(0x1D3F9E)),
+        ],
         button_border: hex(0x0B1F5C),
         button_text: white,
         go: head.clone(),
@@ -437,6 +552,230 @@ fn broadcast(p: CastPalette) -> Theme {
         progress: hex(p.accent),
         chart_line: hex(p.accent),
         chart_fill: rgba(p.accent, 70),
+    }
+}
+
+/// Mac OS 8/9 Platinum: Classic bevels on a lighter grey, Mac-palette pixel icons.
+fn platinum() -> Theme {
+    let mut t = classic(
+        "mac-platinum",
+        "Platinum (Mac OS 8-9)",
+        0xDDDDDD,
+        0xCCCCCC,
+        0x000000,
+        0x333399,
+    );
+    t.group = "MacClassic";
+    t.mac = Some(Mac::Platinum);
+    t.icons = IconSet::PixelMac;
+    t.title = vec![(0.0, hex(0xE8E8E8)), (1.0, hex(0xC8C8C8))];
+    t.hi = hex(0xFFFFFF);
+    t.light = hex(0xEEEEEE);
+    t.shade = hex(0x999999);
+    t.dark = hex(0x555555);
+    t.hover = hex(0x3355AA);
+    t.hover_text = hex(0xFFFFFF);
+    t.progress = hex(0x6666CC);
+    t.chart_line = hex(0x333399);
+    t
+}
+
+/// Shared defaults for Mac OS X-era themes.
+#[allow(clippy::too_many_arguments)]
+fn mac_base(
+    id: &'static str,
+    name: &'static str,
+    group: &'static str,
+    mac: Mac,
+    icons: IconSet,
+    accent: u32,
+    body: Stops,
+    chrome: Stops,
+    pane: Stops,
+) -> Theme {
+    let a = hex(accent);
+    let white = hex(0xFFFFFF);
+    Theme {
+        id,
+        name,
+        group,
+        style: Style::Aero,
+        mac: Some(mac),
+        icons,
+        title: chrome.clone(),
+        title_text: hex(0x222222),
+        frame: hex(0x9A9A9A),
+        body,
+        toolbar: chrome,
+        pane,
+        group_head: flat(white),
+        group_head_text: hex(0x222222),
+        group_body: flat(white),
+        group_border: hex(0xC8C8C8),
+        page: flat(white),
+        page_border: hex(0xB5B5B5),
+        card: vec![(0.0, white), (1.0, hex(0xF7F7F7))],
+        card_border: hex(0xCFCFCF),
+        text: hex(0x000000),
+        dim: hex(0x6E6E6E),
+        accent: a,
+        warm: hex(0xD14A18),
+        cool: hex(0x1F5FD0),
+        shadow: None,
+        pane_text: hex(0x1E1E1E),
+        pane_dim: hex(0x6E6E6E),
+        header_row: vec![(0.0, white), (1.0, hex(0xEBEBEB))],
+        header_text: hex(0x333333),
+        row_alt: hex(0xF3F6FA),
+        hover: a,
+        hover_text: white,
+        button: vec![(0.0, white), (1.0, hex(0xE6E6E6))],
+        button_border: hex(0x9A9A9A),
+        button_text: hex(0x000000),
+        go: vec![
+            (0.0, mix(a, white, 0.45)),
+            (0.5, a),
+            (1.0, mix(a, white, 0.25)),
+        ],
+        go_border: mix(a, hex(0x000000), 0.35),
+        go_text: white,
+        hot: a,
+        tab: vec![(0.0, white), (1.0, hex(0xE6E6E6))],
+        tab_sel: vec![(0.0, mix(a, white, 0.45)), (1.0, a)],
+        tab_text: hex(0x000000),
+        tab_sel_text: white,
+        tab_border: hex(0x9A9A9A),
+        tab_hot: a,
+        status: vec![(0.0, hex(0xECECEC)), (1.0, hex(0xDDDDDD))],
+        status_text: hex(0x333333),
+        ticker: false,
+        ticker_bg: flat(hex(0x000000)),
+        ticker_text: white,
+        ticker_label: flat(hex(0x000000)),
+        face: hex(0xECECEC),
+        hi: white,
+        light: hex(0xF4F4F4),
+        shade: hex(0xA6A6A6),
+        dark: hex(0x6D6D6D),
+        progress: a,
+        chart_line: a,
+        chart_fill: rgba(accent, 60),
+    }
+}
+
+/// Mac OS X 10.0-10.4 Aqua: pinstripes, gel buttons, traffic lights.
+fn aqua(id: &'static str, name: &'static str, accent: u32) -> Theme {
+    let pin = vec![(0.0, hex(0xEEEEEE)), (1.0, hex(0xE6E6E6))];
+    let mut t = mac_base(
+        id,
+        name,
+        "MacOSX",
+        Mac::Aqua,
+        IconSet::Aero,
+        accent,
+        pin.clone(),
+        vec![(0.0, hex(0xF2F2F2)), (1.0, hex(0xDADADA))],
+        pin,
+    );
+    t.button = vec![
+        (0.0, hex(0xFFFFFF)),
+        (0.5, hex(0xEDEDED)),
+        (1.0, hex(0xFFFFFF)),
+    ];
+    t
+}
+
+/// Mac OS X 10.5-10.9: unified grey title/toolbar, blue-grey source list.
+fn leopard() -> Theme {
+    let mut t = mac_base(
+        "mac-leopard",
+        "Leopard (10.5-10.9)",
+        "MacOSX",
+        Mac::Leopard,
+        IconSet::Aero,
+        0x3875D7,
+        vec![(0.0, hex(0xEDEDED)), (1.0, hex(0xE8E8E8))],
+        vec![(0.0, hex(0xE9E9E9)), (1.0, hex(0xA9A9A9))],
+        vec![(0.0, hex(0xE0E6ED)), (1.0, hex(0xD3DBE5))],
+    );
+    t.title_text = hex(0x1A1A1A);
+    t.button = vec![
+        (0.0, hex(0xFFFFFF)),
+        (0.5, hex(0xF0F0F0)),
+        (0.5, hex(0xE2E2E2)),
+        (1.0, hex(0xF4F4F4)),
+    ];
+    t.button_border = hex(0x8C8C8C);
+    t.frame = hex(0x7A7A7A);
+    t
+}
+
+/// OS X 10.10-10.15 and macOS 11+: flat, light, vibrant sidebars.
+fn modern(id: &'static str, name: &'static str, mac: Mac) -> Theme {
+    let big_sur = mac == Mac::BigSur;
+    let chrome = if big_sur {
+        vec![(0.0, hex(0xFFFFFF)), (1.0, hex(0xFAFAFA))]
+    } else {
+        vec![(0.0, hex(0xEDEDED)), (1.0, hex(0xDEDEDE))]
+    };
+    let mut t = mac_base(
+        id,
+        name,
+        "MacModern",
+        mac,
+        IconSet::Flat,
+        if big_sur { 0x007AFF } else { 0x1A82FB },
+        vec![(0.0, hex(0xFFFFFF)), (1.0, hex(0xFFFFFF))],
+        chrome,
+        if big_sur {
+            vec![(0.0, hex(0xEFEFF2)), (1.0, hex(0xE8E8EC))]
+        } else {
+            vec![(0.0, hex(0xF2F2F4)), (1.0, hex(0xE7E7EA))]
+        },
+    );
+    t.button = flat(hex(0xFFFFFF));
+    t.button_border = hex(0xC8C8C8);
+    t.go = flat(t.accent);
+    t.tab = flat(if big_sur {
+        hex(0xE3E3E8)
+    } else {
+        hex(0xFFFFFF)
+    });
+    t.tab_sel = flat(if big_sur { hex(0xFFFFFF) } else { t.accent });
+    t.tab_sel_text = if big_sur {
+        hex(0x000000)
+    } else {
+        hex(0xFFFFFF)
+    };
+    t.card = flat(hex(0xFFFFFF));
+    t.card_border = hex(0xDCDCDC);
+    t.header_row = flat(hex(0xFFFFFF));
+    t.status = flat(if big_sur {
+        hex(0xF6F6F6)
+    } else {
+        hex(0xECECEC)
+    });
+    t.frame = hex(0xB0B0B0);
+    t.row_alt = hex(0xF5F5F7);
+    t
+}
+
+/// Themes for the platform: macOS builds get Mac and broadcast themes,
+/// other platforms get Windows and broadcast themes.
+pub fn for_platform(mac: bool) -> Vec<Theme> {
+    if mac {
+        let mut v = vec![
+            platinum(),
+            aqua("mac-aqua", "Aqua Blue (10.0-10.4)", 0x3875D7),
+            aqua("mac-graphite", "Aqua Graphite (10.0-10.4)", 0x6E7C8C),
+            leopard(),
+            modern("mac-yosemite", "Yosemite (10.10-10.15)", Mac::Yosemite),
+            modern("mac-bigsur", "Big Sur (11+)", Mac::BigSur),
+        ];
+        v.extend(all().into_iter().filter(|t| t.style == Style::Broadcast));
+        v
+    } else {
+        all()
     }
 }
 
@@ -490,13 +829,62 @@ pub fn all() -> Vec<Theme> {
         aero("aero-sky", "Aero Sky", 0x7DB3E8, 0x4A86C5, 0.55),
         aero("aero-twilight", "Aero Twilight", 0x2E5A93, 0x142E55, 0.18),
         aero("aero-leaf", "Aero Leaf", 0x76B870, 0x3A8436, 0.4),
-        classic("w95-standard", "Classic 95 Standard", 0xC0C0C0, 0x000080, 0xFFFFFF, 0x000080),
-        classic("w95-teal", "Classic 95 Teal", 0xC0C0C0, 0x008080, 0xFFFFFF, 0x008080),
-        classic("w95-desert", "Classic 95 Desert", 0xD5CCBB, 0x008080, 0xFFFFFF, 0x006666),
-        classic("w95-eggplant", "Classic 95 Eggplant", 0x90B0A8, 0x400040, 0xFFFFFF, 0x400040),
-        classic("w95-brick", "Classic 95 Brick", 0xC2BFA5, 0x800000, 0xFFFFFF, 0x800000),
-        classic("w95-rose", "Classic 95 Rose", 0xCFAFB7, 0x9F6070, 0xFFFFFF, 0x7A3E4E),
-        classic("w95-spruce", "Classic 95 Spruce", 0xA0BFA0, 0x2F5F2F, 0xFFFFFF, 0x2F5F2F),
+        classic(
+            "w95-standard",
+            "Classic 95 Standard",
+            0xC0C0C0,
+            0x000080,
+            0xFFFFFF,
+            0x000080,
+        ),
+        classic(
+            "w95-teal",
+            "Classic 95 Teal",
+            0xC0C0C0,
+            0x008080,
+            0xFFFFFF,
+            0x008080,
+        ),
+        classic(
+            "w95-desert",
+            "Classic 95 Desert",
+            0xD5CCBB,
+            0x008080,
+            0xFFFFFF,
+            0x006666,
+        ),
+        classic(
+            "w95-eggplant",
+            "Classic 95 Eggplant",
+            0x90B0A8,
+            0x400040,
+            0xFFFFFF,
+            0x400040,
+        ),
+        classic(
+            "w95-brick",
+            "Classic 95 Brick",
+            0xC2BFA5,
+            0x800000,
+            0xFFFFFF,
+            0x800000,
+        ),
+        classic(
+            "w95-rose",
+            "Classic 95 Rose",
+            0xCFAFB7,
+            0x9F6070,
+            0xFFFFFF,
+            0x7A3E4E,
+        ),
+        classic(
+            "w95-spruce",
+            "Classic 95 Spruce",
+            0xA0BFA0,
+            0x2F5F2F,
+            0xFFFFFF,
+            0x2F5F2F,
+        ),
         broadcast(CastPalette {
             id: "cast-2000s",
             name: "Local Forecast 2000s",

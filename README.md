@@ -3,9 +3,10 @@
 A lightweight weather app written in Rust, in two forms that share one data layer:
 
 - `weather`: terminal app (~1.9 MB)
-- `weather-gui`: desktop app (~5.9 MB) with retro skeuomorphic themes
+- `weather-gui`: desktop app for Windows, macOS and Linux (~7.5 MB) with retro skeuomorphic themes
 
-No API key or account needed.
+No API key or account needed. Windows and Linux builds use Windows-era and TV-broadcast themes; the
+macOS build uses classic Mac OS / Mac OS X / macOS-era themes and the TV-broadcast themes.
 
 ![XP Blue theme](screenshots/xp-blue-overview.png)
 
@@ -15,7 +16,9 @@ Every widget is hand-painted (gradients, glossy buttons, 3D bevels, vector weath
 look is the same on Windows, macOS and Linux. The window draws its own title bar and frame: drag the
 title bar to move it, double-click to maximise, and drag the edges to resize.
 
-**Themes** (Theme menu, top right, or Settings; your choice is remembered):
+**Themes** (Theme menu, top right, or Settings; your choice is remembered).
+
+Windows and Linux:
 
 | Group | Themes |
 |---|---|
@@ -23,6 +26,22 @@ title bar to move it, double-click to maximise, and drag the edges to resize.
 | Windows Vista / 7 style | Aero Sky, Aero Twilight, Aero Leaf (translucent glass frame where the desktop supports transparency) |
 | Windows 95 style | Classic 95 Standard, Teal, Desert, Eggplant, Brick, Rose, Spruce |
 | TV weather broadcast style | Local Forecast 2000s, Local Forecast 90s (with a scrolling "Weather Update" ticker and station clock) |
+
+macOS:
+
+| Group | Themes |
+|---|---|
+| Classic Mac OS | Platinum (Mac OS 8-9): striped title bar, close/zoom/collapse boxes, outlined buttons with the heavy default ring, barber-pole progress, Mac-palette pixel icons |
+| Mac OS X | Aqua Blue and Aqua Graphite (10.0-10.4): pinstripes, gel buttons, glossy traffic lights, blue barber pole; Leopard (10.5-10.9): unified grey title bar and toolbar, blue-grey source list |
+| Modern macOS | Yosemite (10.10-10.15) and Big Sur (11+): flat controls, vibrant sidebar, segmented controls, flat SF Symbols-style icons |
+| TV weather broadcast style | Local Forecast 2000s, Local Forecast 90s |
+
+On macOS every theme (including the broadcast ones) uses Mac window controls on the left and a
+centred title; Settings is called Preferences (⌘,), ⌘R refreshes and ⌘W closes. Notifications
+appear as Growl-style panels (Aqua/Leopard) or Notification Center banners (Yosemite and later).
+Preview the Mac themes on another platform with `weather-gui --mac-themes`.
+
+![macOS Aqua theme](screenshots/macos-aqua-overview.png)
 
 **Icons match the theme style.** Weather icons, toolbar and menu icons, alert/info/error icons, the
 moon phase, wind arrows and the air-quality gauges are drawn by one of four renderers:
@@ -41,6 +60,14 @@ moon phase, wind arrows and the air-quality gauges are drawn by one of four rend
 - Air Quality: US EPA and European AQI gauges with 24-hour peaks, pollutant bars against WHO
   guideline levels, and pollen
 - Alerts: full NWS alert text, instructions, and affected areas (US only)
+- Map: an interactive map (drag to pan, scroll wheel/trackpad pinch or +/- to zoom, double-click to
+  zoom in, "Fit all") with a weather marker for your home, every favorite and the current place;
+  click a marker to switch to it. A radar overlay shows the latest precipitation from open
+  government radar networks: NOAA NEXRAD (US), Environment and Climate Change Canada, and
+  Deutscher Wetterdienst (Germany). Other regions have no open radar feed, so only markers show
+  there. Base map tiles are cached on disk for a week; radar refreshes every 5 minutes.
+
+![Map with radar](screenshots/map-xp-blue.png)
 
 **Locations:** search by city, ZIP/postal code or coordinates. Click the star to save a place as a
 favorite; the Places menu switches between your home location and favorites, and can set the
@@ -93,6 +120,10 @@ More screenshots are in [`screenshots/`](screenshots).
 | Place / postal code search | Open-Meteo geocoding | GeoNames database |
 | Air quality and pollen | Open-Meteo air quality API | Copernicus Atmosphere Monitoring Service (CAMS). Pollen is Europe only. |
 | Severe weather alerts | [NOAA National Weather Service](https://www.weather.gov/documentation/services-web-api) | Official US alerts (watches, warnings, advisories). US locations only. |
+| Map | [OpenStreetMap](https://www.openstreetmap.org/copyright) tiles | © OpenStreetMap contributors (ODbL). Used within the [tile usage policy](https://operations.osmfoundation.org/policies/tiles/): identifying User-Agent, at most 2 download threads, on-disk cache. |
+| Radar (US) | NOAA NEXRAD composite via [Iowa Environmental Mesonet](https://mesonet.agron.iastate.edu/ogc/) | Public-domain NOAA data. |
+| Radar (Canada) | [ECCC GeoMet](https://eccc-msc.github.io/open-data/msc-geomet/readme_en/) | Open Government Licence - Canada. |
+| Radar (Germany) | [DWD GeoServer](https://maps.dwd.de) | Deutscher Wetterdienst open data. |
 
 ## Terminal app features
 
@@ -123,6 +154,21 @@ cargo build --release --no-default-features --bin weather   # terminal app only
 ```
 
 Binaries are in `target/release/`. Copy them anywhere on your `PATH`.
+
+### macOS
+
+On a Mac (Xcode command line tools and Rust installed):
+
+```bash
+packaging/macos/bundle.sh
+```
+
+This builds Apple Silicon and Intel binaries, combines them into a universal `Weather.app` (with
+icon and `Info.plist`), signs it ad hoc, and writes `dist/Weather-<version>-macOS-universal.zip`
+containing the app and the `weather` command-line tool. The app is not notarised, so the first
+launch needs right-click > Open. The GitHub Actions workflow (`.github/workflows/build.yml`) runs
+this on a macOS runner for every push, alongside Windows and Linux builds; pushing a `v*` tag
+publishes all three to a GitHub release.
 
 ### Windows
 
@@ -171,10 +217,29 @@ Run `weather --help` for all options.
 Config is stored at `~/.config/weather-cli/config` (Linux/macOS, respects `XDG_CONFIG_HOME`)
 or `%APPDATA%\weather-cli\config` (Windows).
 
+## Memory
+
+The desktop app keeps its own heap at roughly 6-8 MiB. Measures that keep it there:
+
+- Themes are shared (`Rc`) instead of copied each frame; gradient and icon meshes are allocated at
+  their final size; pixel-art icons are rasterised once and cached; the hourly table only lays out
+  visible rows; the broadcast ticker text is rebuilt only when the forecast changes.
+- Map tiles: at most 64 base and 48 radar textures (256 KiB each) with least-recently-used
+  eviction; fully transparent radar tiles are never uploaded; all map textures are freed after the
+  map has been hidden for a minute; base tiles are cached on disk rather than in memory.
+- On Linux (glibc), the number of malloc arenas is capped and freed memory is returned to the OS
+  after a forecast loads or map textures are released.
+
+To measure, build with `cargo build --release --features alloc-stats`; `weather-gui` then prints
+live/peak heap and allocations per frame every few seconds. Most of the process's resident memory
+is the GPU driver and shared libraries rather than the app's own heap.
+
 ## Notes
 
 - Open-Meteo is free for non-commercial use (up to 10,000 requests/day). Commercial use needs an
-  Open-Meteo API subscription or a self-hosted Open-Meteo server.
+  Open-Meteo API subscription or a self-hosted Open-Meteo server. To use your own server, set
+  `WEATHER_FORECAST_URL`, `WEATHER_AIR_URL` and/or `WEATHER_GEOCODE_URL` to its endpoints (for example
+  `http://localhost:8080/v1/forecast`).
 - Forecasts are model output; for life-safety decisions, rely on your national weather service.
 - On Windows, use Windows Terminal for the CLI (or pass `--no-color` in legacy consoles). The GUI
   runs without a console window.

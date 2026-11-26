@@ -1,0 +1,971 @@
+//! Interactive map: OpenStreetMap base tiles, open government radar overlays
+//! and weather markers for home, favourites and the current location.
+//!
+//! Radar sources (all open data):
+//! * NOAA NEXRAD composite (US), via the Iowa Environmental Mesonet tile cache
+//! * Environment and Climate Change Canada GeoMet (Canada)
+//! * Deutscher Wetterdienst (Germany)
+
+use crate::draw::{self, text, Btn};
+use crate::theme::{hex, rgba, Style, Theme};
+use eframe::egui::{
+    self, Align2, Color32, ColorImage, Id, Pos2, Rect, Sense, Stroke, TextureHandle,
+    TextureOptions, Ui, Vec2,
+};
+use std::collections::{HashMap, HashSet};
+use std::f64::consts::PI;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+use weather::api::{Brief, Client};
+use weather::config::Favorite;
+
+const TILE: f32 = 256.0;
+/// Most textures kept per layer group; older ones are evicted (each is 256 KiB of GPU memory).
+const MAX_BASE_TEXTURES: usize = 64;
+const MAX_RADAR_TEXTURES: usize = 48;
+const MAX_ZOOM: f32 = 13.0;
+const MIN_ZOOM: f32 = 2.0;
+const RADAR_MAX_Z: u8 = 9;
+/// Download threads per queue. OpenStreetMap's tile policy allows at most
+/// two, so the base map and the radar overlays each get their own pair.
+const WORKERS_PER_QUEUE: usize = 2;
+const BASE_CACHE_DAYS: u64 = 7;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Layer {
+    Base,
+    Nexrad,
+    Eccc,
+    Dwd,
+}
+
+impl Layer {
+    const RADAR: [Layer; 3] = [Layer::Nexrad, Layer::Eccc, Layer::Dwd];
+
+    /// Coverage as (west, south, east, north) in degrees.
+    fn coverage(self) -> (f64, f64, f64, f64) {
+        match self {
+            Layer::Base => (-180.0, -85.0, 180.0, 85.0),
+            Layer::Nexrad => (-127.0, 22.0, -65.0, 51.0),
+            Layer::Eccc => (-142.0, 41.0, -52.0, 72.0),
+            Layer::Dwd => (2.0, 46.5, 16.5, 55.5),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct Key {
+    layer: Layer,
+    z: u8,
+    x: u32,
+    y: u32,
+    /// Radar refresh period (5-minute slot); 0 for the base map.
+    epoch: u32,
+}
+
+// --------------------------------------------------------------- geometry
+
+/// Longitude/latitude -> Web Mercator world coordinates in 0..1.
+pub fn to_world(lat: f64, lon: f64) -> Vec2 {
+    let lat = lat.clamp(-85.0511, 85.0511).to_radians();
+    let x = (lon + 180.0) / 360.0;
+    let y = (1.0 - (lat.tan() + 1.0 / lat.cos()).ln() / PI) / 2.0;
+    Vec2::new(x as f32, y as f32)
+}
+
+fn tile_lonlat(z: u8, x: u32, y: u32) -> (f64, f64) {
+    let n = (1u32 << z) as f64;
+    let lon = x as f64 / n * 360.0 - 180.0;
+    let lat = (PI * (1.0 - 2.0 * y as f64 / n)).sinh().atan().to_degrees();
+    (lon, lat)
+}
+
+/// Tile bounds in EPSG:3857 metres: (minx, miny, maxx, maxy).
+fn tile_bbox_m(z: u8, x: u32, y: u32) -> (f64, f64, f64, f64) {
+    let r = 6378137.0 * PI;
+    let size = 2.0 * r / (1u32 << z) as f64;
+    let minx = -r + x as f64 * size;
+    let maxy = r - y as f64 * size;
+    (minx, maxy - size, minx + size, maxy)
+}
+
+fn intersects(layer: Layer, z: u8, x: u32, y: u32) -> bool {
+    let (w, s, e, n) = layer.coverage();
+    let (lon0, lat0) = tile_lonlat(z, x, y);
+    let (lon1, lat1) = tile_lonlat(z, x + 1, y + 1);
+    lon1 >= w && lon0 <= e && lat0 >= s && lat1 <= n
+}
+
+fn url(k: Key) -> String {
+    match k.layer {
+        Layer::Base => format!("https://tile.openstreetmap.org/{}/{}/{}.png", k.z, k.x, k.y),
+        Layer::Nexrad => format!(
+            "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{}/{}/{}.png?{}",
+            k.z, k.x, k.y, k.epoch
+        ),
+        Layer::Eccc | Layer::Dwd => {
+            let (a, b, c, d) = tile_bbox_m(k.z, k.x, k.y);
+            let (base, layer) = if k.layer == Layer::Eccc {
+                ("https://geo.weather.gc.ca/geomet", "RADAR_1KM_RRAI")
+            } else {
+                ("https://maps.dwd.de/geoserver/dwd/wms", "dwd:Niederschlagsradar")
+            };
+            format!(
+                "{base}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS={layer}&STYLES=&CRS=EPSG:3857\
+                 &BBOX={a:.1},{b:.1},{c:.1},{d:.1}&WIDTH=256&HEIGHT=256&FORMAT=image/png&TRANSPARENT=TRUE"
+            )
+        }
+    }
+}
+
+// ------------------------------------------------------------ tile loading
+
+/// Decode a PNG to RGBA. Returns None for images that are fully transparent
+/// (common for radar tiles with no precipitation), so no texture is kept.
+fn decode_png(bytes: &[u8], layer: Layer) -> Result<Option<ColorImage>, String> {
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = dec.read_info().map_err(|e| e.to_string())?;
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    let px = &buf[..info.buffer_size()];
+    let mut rgba: Vec<u8> = match info.color_type {
+        png::ColorType::Rgba => px.to_vec(),
+        png::ColorType::Rgb => px
+            .chunks_exact(3)
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => px
+            .chunks_exact(2)
+            .flat_map(|c| [c[0], c[0], c[0], c[1]])
+            .collect(),
+        png::ColorType::Grayscale => px.iter().flat_map(|g| [*g, *g, *g, 255]).collect(),
+        png::ColorType::Indexed => return Err("unexpanded palette".into()),
+    };
+    if rgba.len() != w * h * 4 {
+        return Err("unexpected image size".into());
+    }
+    if layer == Layer::Dwd {
+        // DWD tiles draw a magenta coverage outline and a grey fill outside
+        // coverage; precipitation is always a saturated colour, so drop the rest.
+        for p in rgba.chunks_exact_mut(4) {
+            let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+            let grey = (r - g).abs() < 16 && (g - b).abs() < 16;
+            let magenta = r > 170 && b > 170 && g < 110;
+            if grey || magenta {
+                p[3] = 0;
+            }
+        }
+    }
+    if rgba.chunks_exact(4).all(|p| p[3] == 0) {
+        return Ok(None);
+    }
+    Ok(Some(ColorImage::from_rgba_unmultiplied([w, h], &rgba)))
+}
+
+fn disk_path(k: Key) -> Option<std::path::PathBuf> {
+    (k.layer == Layer::Base).then_some(())?;
+    weather::config::cache_dir().map(|d| {
+        d.join("tiles")
+            .join("osm")
+            .join(k.z.to_string())
+            .join(k.x.to_string())
+            .join(format!("{}.png", k.y))
+    })
+}
+
+fn load_tile(client: &Client, k: Key) -> Result<Option<ColorImage>, String> {
+    let path = disk_path(k);
+    if let Some(p) = &path {
+        let fresh = std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .map(|age| age < Duration::from_secs(BASE_CACHE_DAYS * 86400))
+            .unwrap_or(false);
+        if fresh {
+            if let Ok(bytes) = std::fs::read(p) {
+                if let Ok(img) = decode_png(&bytes, k.layer) {
+                    return Ok(img);
+                }
+            }
+        }
+    }
+    let bytes = client.get_bytes(&url(k), 1 << 20)?;
+    let img = decode_png(&bytes, k.layer)?;
+    if let Some(p) = &path {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(p, &bytes);
+    }
+    Ok(img)
+}
+
+/// Shared work queue: newest requests first, so the visible area loads first.
+#[derive(Default)]
+struct Queue {
+    wanted: Mutex<Vec<Key>>,
+    signal: Condvar,
+}
+
+struct Loaded {
+    key: Key,
+    image: Result<Option<ColorImage>, String>,
+}
+
+struct Tiles {
+    textures: HashMap<Key, (TextureHandle, u64)>,
+    /// Tiles known to be empty or failed, with when we learned it.
+    empty: HashMap<Key, Instant>,
+    inflight: HashSet<Key>,
+    /// [base map, radar]
+    queues: [Arc<Queue>; 2],
+    tx: Sender<Loaded>,
+    rx: Receiver<Loaded>,
+    started: bool,
+    frame: u64,
+}
+
+impl Tiles {
+    fn new() -> Self {
+        let (tx, rx) = channel();
+        Tiles {
+            textures: HashMap::new(),
+            empty: HashMap::new(),
+            inflight: HashSet::new(),
+            queues: [Arc::new(Queue::default()), Arc::new(Queue::default())],
+            tx,
+            rx,
+            started: false,
+            frame: 0,
+        }
+    }
+
+    fn start(&mut self, client: &Client, ctx: &egui::Context) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        for q in &self.queues {
+            for _ in 0..WORKERS_PER_QUEUE {
+                let (q, tx, client, ctx) =
+                    (q.clone(), self.tx.clone(), client.clone(), ctx.clone());
+                std::thread::Builder::new()
+                    .name("map-tiles".into())
+                    .stack_size(256 * 1024)
+                    .spawn(move || loop {
+                        let key = {
+                            let mut w = q.wanted.lock().unwrap_or_else(|e| e.into_inner());
+                            while w.is_empty() {
+                                w = q.signal.wait(w).unwrap_or_else(|e| e.into_inner());
+                            }
+                            w.pop()
+                        };
+                        let Some(key) = key else { continue };
+                        let image = load_tile(&client, key);
+                        if tx.send(Loaded { key, image }).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
+                    })
+                    .ok();
+            }
+        }
+    }
+
+    /// Upload finished downloads as textures.
+    fn receive(&mut self, ctx: &egui::Context) {
+        while let Ok(l) = self.rx.try_recv() {
+            self.inflight.remove(&l.key);
+            if std::env::var_os("WEATHER_DEBUG").is_some() {
+                eprintln!(
+                    "[map] {:?} z{} {}/{} -> {:?}",
+                    l.key.layer,
+                    l.key.z,
+                    l.key.x,
+                    l.key.y,
+                    l.image.as_ref().map(|o| o.is_some())
+                );
+            }
+            match l.image {
+                Ok(Some(img)) => {
+                    let name =
+                        format!("tile-{:?}-{}-{}-{}", l.key.layer, l.key.z, l.key.x, l.key.y);
+                    let tex = ctx.load_texture(name, img, TextureOptions::LINEAR);
+                    self.textures.insert(l.key, (tex, self.frame));
+                }
+                _ => {
+                    self.empty.insert(l.key, Instant::now());
+                }
+            }
+        }
+    }
+
+    fn get(&mut self, k: Key) -> Option<egui::TextureId> {
+        let frame = self.frame;
+        self.textures.get_mut(&k).map(|(t, used)| {
+            *used = frame;
+            t.id()
+        })
+    }
+
+    fn is_empty(&self, k: &Key) -> bool {
+        // Failed/empty tiles are retried after a while (base) or next radar epoch.
+        self.empty
+            .get(k)
+            .map(|t| t.elapsed() < Duration::from_secs(600))
+            .unwrap_or(false)
+    }
+
+    /// Replace the work queue with the tiles needed now (most important last).
+    /// Keys still waiting in the old queue are forgotten; keys a worker has
+    /// already taken stay in flight until their result arrives.
+    fn request(&mut self, wanted: Vec<Key>) {
+        for (qi, queue) in self.queues.clone().iter().enumerate() {
+            let mut q = queue.wanted.lock().unwrap_or_else(|e| e.into_inner());
+            for k in q.drain(..) {
+                self.inflight.remove(&k);
+            }
+            for &k in wanted
+                .iter()
+                .filter(|k| (k.layer != Layer::Base) == (qi == 1))
+            {
+                if !self.textures.contains_key(&k)
+                    && !self.inflight.contains(&k)
+                    && !self.is_empty(&k)
+                {
+                    self.inflight.insert(k);
+                    q.push(k);
+                }
+            }
+            drop(q);
+            queue.signal.notify_all();
+        }
+    }
+
+    /// Evict least-recently-used textures beyond the per-group limits and
+    /// radar textures from older refresh periods.
+    fn evict(&mut self, epoch: u32) {
+        self.textures
+            .retain(|k, _| k.layer == Layer::Base || k.epoch == epoch);
+        self.empty.retain(|k, t| {
+            (k.layer == Layer::Base || k.epoch == epoch) && t.elapsed() < Duration::from_secs(600)
+        });
+        for (radar, cap) in [(false, MAX_BASE_TEXTURES), (true, MAX_RADAR_TEXTURES)] {
+            let mut keys: Vec<(u64, Key)> = self
+                .textures
+                .iter()
+                .filter(|(k, _)| (k.layer != Layer::Base) == radar)
+                .map(|(k, (_, f))| (*f, *k))
+                .collect();
+            if keys.len() > cap {
+                keys.sort_by_key(|(f, _)| *f);
+                for (_, k) in &keys[..keys.len() - cap] {
+                    self.textures.remove(k);
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------- markers
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum MarkerKind {
+    Current,
+    Home,
+    Favorite,
+}
+
+pub struct Marker {
+    pub place: Favorite,
+    pub kind: MarkerKind,
+}
+
+pub enum Action {
+    Go(Favorite),
+}
+
+pub struct MapState {
+    center: Vec2,
+    zoom: f32,
+    fitted: bool,
+    pub radar: bool,
+    tiles: Tiles,
+    briefs: Vec<Option<Brief>>,
+    brief_key: String,
+    brief_at: Option<Instant>,
+    brief_rx: Option<Receiver<(String, Vec<Option<Brief>>)>>,
+}
+
+impl MapState {
+    pub fn new() -> Self {
+        MapState {
+            center: Vec2::new(0.5, 0.4),
+            zoom: 3.0,
+            fitted: false,
+            radar: true,
+            tiles: Tiles::new(),
+            briefs: Vec::new(),
+            brief_key: String::new(),
+            brief_at: None,
+            brief_rx: None,
+        }
+    }
+
+    /// Free all map textures (called when the map is not visible for a while).
+    /// Returns true if anything was freed.
+    pub fn release(&mut self) -> bool {
+        let had = !self.tiles.textures.is_empty();
+        self.tiles.textures = HashMap::new();
+        self.tiles.empty = HashMap::new();
+        had
+    }
+
+    fn world_px(&self) -> f32 {
+        TILE * 2f32.powf(self.zoom)
+    }
+
+    fn to_screen(&self, rect: Rect, w: Vec2) -> Pos2 {
+        rect.center() + (w - self.center) * self.world_px()
+    }
+
+    fn fit(&mut self, rect: Rect, markers: &[Marker]) {
+        if markers.is_empty() {
+            return;
+        }
+        let pts: Vec<Vec2> = markers
+            .iter()
+            .map(|m| to_world(m.place.lat, m.place.lon))
+            .collect();
+        let (mut lo, mut hi) = (pts[0], pts[0]);
+        for p in &pts {
+            lo = lo.min(*p);
+            hi = hi.max(*p);
+        }
+        self.center = (lo + hi) / 2.0;
+        let span = (hi - lo).max(Vec2::splat(1e-6));
+        let z = ((rect.width() * 0.7) / (span.x * TILE))
+            .min((rect.height() * 0.6) / (span.y * TILE))
+            .log2();
+        self.zoom = if pts.len() == 1 {
+            7.0
+        } else {
+            z.clamp(MIN_ZOOM, 9.0)
+        };
+    }
+
+    fn update_briefs(
+        &mut self,
+        client: &Client,
+        markers: &[Marker],
+        imperial: bool,
+        ctx: &egui::Context,
+    ) {
+        if let Some(rx) = &self.brief_rx {
+            if let Ok((key, b)) = rx.try_recv() {
+                if key == self.brief_key {
+                    self.briefs = b;
+                }
+                self.brief_rx = None;
+            }
+        }
+        let key = markers
+            .iter()
+            .map(|m| format!("{:.3},{:.3};", m.place.lat, m.place.lon))
+            .collect::<String>()
+            + if imperial { "F" } else { "C" };
+        let stale = self
+            .brief_at
+            .map(|t| t.elapsed() > Duration::from_secs(15 * 60))
+            .unwrap_or(true);
+        if (key != self.brief_key || stale) && self.brief_rx.is_none() {
+            if key != self.brief_key {
+                self.briefs = vec![None; markers.len()];
+            }
+            self.brief_key = key.clone();
+            self.brief_at = Some(Instant::now());
+            let pts: Vec<(f64, f64)> = markers.iter().map(|m| (m.place.lat, m.place.lon)).collect();
+            let (tx, rx) = channel();
+            let (client, ctx) = (client.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let b = client
+                    .current_brief(&pts, imperial)
+                    .map(|v| v.into_iter().map(Some).collect())
+                    .unwrap_or_else(|_| vec![None; pts.len()]);
+                let _ = tx.send((key, b));
+                ctx.request_repaint();
+            });
+            self.brief_rx = Some(rx);
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        th: &Theme,
+        client: &Client,
+        markers: &[Marker],
+        imperial: bool,
+    ) -> Option<Action> {
+        let ctx = ui.ctx().clone();
+        self.tiles.frame += 1;
+        self.tiles.start(client, &ctx);
+        self.tiles.receive(&ctx);
+        self.update_briefs(client, markers, imperial, &ctx);
+        if !self.fitted {
+            self.fit(rect, markers);
+            self.fitted = true;
+        }
+
+        // ---- interaction
+        let resp = ui.interact(rect, Id::new("map-area"), Sense::click_and_drag());
+        if resp.dragged() {
+            self.center -= resp.drag_delta() / self.world_px();
+        }
+        if resp.hovered() {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let dz = scroll / 240.0 + pinch.log2();
+            if dz.abs() > 1e-4 {
+                self.zoom_at(rect, resp.hover_pos(), dz);
+            }
+            ui.ctx().set_cursor_icon(if resp.dragged() {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::Grab
+            });
+        }
+        if resp.double_clicked() {
+            self.zoom_at(rect, resp.hover_pos(), 1.0);
+        }
+        self.center.y = self.center.y.clamp(0.0, 1.0);
+        self.center.x = self.center.x.clamp(0.0, 1.0);
+
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 0, hex(0xAAD3DF)); // ocean colour while tiles load
+
+        // ---- base map
+        let tint = match th.style {
+            Style::Broadcast => Color32::from_rgb(150, 175, 255),
+            _ => Color32::WHITE,
+        };
+        let z = self.zoom.round().clamp(0.0, MAX_ZOOM) as u8;
+        let mut wanted = Vec::new();
+        self.draw_layer(&p, rect, Layer::Base, z, 0, tint, &mut wanted);
+        let loading_base = wanted.iter().any(|k| k.layer == Layer::Base);
+
+        // ---- radar
+        let epoch = (weather::util::now_unix() / 300.0) as u32;
+        if self.radar {
+            let rz = z.min(RADAR_MAX_Z);
+            for layer in Layer::RADAR {
+                self.draw_layer(
+                    &p,
+                    rect,
+                    layer,
+                    rz,
+                    epoch,
+                    Color32::from_white_alpha(215),
+                    &mut wanted,
+                );
+            }
+        }
+        self.tiles.request(wanted);
+        if loading_base {
+            let msg = "Loading map…";
+            let r = Rect::from_center_size(
+                rect.center_bottom() - Vec2::new(0.0, 40.0),
+                Vec2::new(draw::text_width(&p, msg, 12.5, true) + 24.0, 26.0),
+            );
+            draw::card(&p, r, th, false);
+            let tc = if th.style == Style::Broadcast {
+                th.text
+            } else {
+                Color32::BLACK
+            };
+            text(
+                &p,
+                r.center(),
+                Align2::CENTER_CENTER,
+                msg,
+                12.5,
+                tc,
+                true,
+                th.shadow,
+            );
+        }
+        self.tiles.evict(epoch);
+
+        // ---- markers and controls live on an overlay layer above the map, so
+        // their clicks are never taken by the map's drag handling.
+        let mut action = None;
+        let positions: Vec<Pos2> = markers
+            .iter()
+            .map(|m| self.to_screen(rect, to_world(m.place.lat, m.place.lon)))
+            .collect();
+        let briefs = std::mem::take(&mut self.briefs);
+        egui::Area::new(Id::new("map-overlay"))
+            .order(egui::Order::Middle)
+            .fixed_pos(rect.min)
+            .show(&ctx, |ui| {
+                ui.set_clip_rect(rect);
+                let op = ui.painter().with_clip_rect(rect);
+                // Draw the current location last so it sits on top.
+                let mut order: Vec<usize> = (0..markers.len()).collect();
+                order.sort_by_key(|i| markers[*i].kind == MarkerKind::Current);
+                for i in order {
+                    if !rect.expand(60.0).contains(positions[i]) {
+                        continue;
+                    }
+                    if let Some(a) = marker(
+                        ui,
+                        &op,
+                        positions[i],
+                        &markers[i],
+                        briefs.get(i).copied().flatten(),
+                        th,
+                        i,
+                    ) {
+                        action = Some(a);
+                    }
+                }
+                self.controls(ui, rect, th, markers);
+            });
+        self.briefs = briefs;
+        let attribution = "© OpenStreetMap contributors · Radar: NOAA NWS (IEM), ECCC, DWD";
+        let tw = draw::text_width(&p, attribution, 10.5, false);
+        let ar = Rect::from_min_size(
+            rect.right_bottom() - Vec2::new(tw + 12.0, 18.0),
+            Vec2::new(tw + 12.0, 18.0),
+        );
+        p.rect_filled(ar, 0, rgba(0xFFFFFF, 190));
+        text(
+            &p,
+            ar.center(),
+            Align2::CENTER_CENTER,
+            attribution,
+            10.5,
+            hex(0x333333),
+            false,
+            None,
+        );
+        action
+    }
+
+    fn zoom_at(&mut self, rect: Rect, at: Option<Pos2>, dz: f32) {
+        let at = at.unwrap_or(rect.center());
+        let before = self.center + (at - rect.center()) / self.world_px();
+        self.zoom = (self.zoom + dz).clamp(MIN_ZOOM, MAX_ZOOM);
+        let after = self.center + (at - rect.center()) / self.world_px();
+        self.center += before - after;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_layer(
+        &mut self,
+        p: &egui::Painter,
+        rect: Rect,
+        layer: Layer,
+        z: u8,
+        epoch: u32,
+        tint: Color32,
+        wanted: &mut Vec<Key>,
+    ) {
+        let n = 1u32 << z;
+        let tile_px = self.world_px() / n as f32;
+        let tl = self.center - rect.size() / 2.0 / self.world_px();
+        let br = self.center + rect.size() / 2.0 / self.world_px();
+        let x0 = (tl.x * n as f32).floor().max(0.0) as u32;
+        let y0 = (tl.y * n as f32).floor().max(0.0) as u32;
+        let x1 = ((br.x * n as f32).floor() as u32).min(n - 1);
+        let y1 = ((br.y * n as f32).floor() as u32).min(n - 1);
+        if tl.x * n as f32 > n as f32 || tl.y * n as f32 > n as f32 {
+            return;
+        }
+        let uv_full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if layer != Layer::Base && !intersects(layer, z, x, y) {
+                    continue;
+                }
+                let w = Vec2::new(x as f32 / n as f32, y as f32 / n as f32);
+                let r = Rect::from_min_size(self.to_screen(rect, w), Vec2::splat(tile_px));
+                let key = Key {
+                    layer,
+                    z,
+                    x,
+                    y,
+                    epoch,
+                };
+                if let Some(id) = self.tiles.get(key) {
+                    p.image(id, r, uv_full, tint);
+                    continue;
+                }
+                if !self.tiles.is_empty(&key) {
+                    wanted.push(key);
+                }
+                // Show a scaled-up parent tile while this one loads.
+                for up in 1..=4u8 {
+                    if up > z {
+                        break;
+                    }
+                    let (pz, px, py) = (z - up, x >> up, y >> up);
+                    let pk = Key {
+                        layer,
+                        z: pz,
+                        x: px,
+                        y: py,
+                        epoch,
+                    };
+                    if let Some(id) = self.tiles.get(pk) {
+                        let f = 1.0 / (1u32 << up) as f32;
+                        let (ox, oy) = ((x - (px << up)) as f32 * f, (y - (py << up)) as f32 * f);
+                        p.image(
+                            id,
+                            r,
+                            Rect::from_min_size(Pos2::new(ox, oy), Vec2::splat(f)),
+                            tint,
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn controls(&mut self, ui: &mut Ui, rect: Rect, th: &Theme, markers: &[Marker]) {
+        let panel = Rect::from_min_size(rect.min + Vec2::new(10.0, 10.0), Vec2::new(250.0, 36.0));
+        let p = ui.painter().with_clip_rect(rect);
+        draw::card(&p, panel, th, false);
+        let y = panel.top() + 6.0;
+        let mut x = panel.left() + 6.0;
+        let mut btn = |ui: &mut Ui, w: f32, label: &str, id: &str| {
+            let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, 24.0));
+            x += w + 4.0;
+            draw::button(ui, r, Id::new(id), label, th, Btn::Normal).clicked()
+        };
+        if btn(ui, 28.0, "+", "map-zoom-in") {
+            self.zoom_at(rect, None, 1.0);
+        }
+        if btn(ui, 28.0, "−", "map-zoom-out") {
+            self.zoom_at(rect, None, -1.0);
+        }
+        if btn(ui, 74.0, "Fit all", "map-fit") {
+            self.fit(rect, markers);
+        }
+        draw::checkbox(
+            ui,
+            Pos2::new(x + 6.0, y + 3.0),
+            Id::new("map-radar"),
+            "Radar",
+            &mut self.radar,
+            th,
+        );
+
+        if self.radar {
+            // dBZ-style colour legend
+            let lr = Rect::from_min_size(
+                Pos2::new(panel.left(), panel.bottom() + 6.0),
+                Vec2::new(250.0, 30.0),
+            );
+            draw::card(&p, lr, th, false);
+            let bar = Rect::from_min_size(lr.min + Vec2::new(46.0, 9.0), Vec2::new(150.0, 10.0));
+            draw::hgrad(
+                &p,
+                bar,
+                &[
+                    (0.0, hex(0x9BE7A0)),
+                    (0.25, hex(0x1FAF3A)),
+                    (0.5, hex(0xF4E21A)),
+                    (0.75, hex(0xF0821E)),
+                    (1.0, hex(0xD8141F)),
+                ],
+            );
+            let tc = if th.style == Style::Broadcast {
+                th.text
+            } else {
+                Color32::BLACK
+            };
+            text(
+                &p,
+                Pos2::new(lr.left() + 8.0, bar.center().y),
+                Align2::LEFT_CENTER,
+                "Light",
+                11.0,
+                tc,
+                false,
+                th.shadow,
+            );
+            text(
+                &p,
+                Pos2::new(bar.right() + 6.0, bar.center().y),
+                Align2::LEFT_CENTER,
+                "Heavy",
+                11.0,
+                tc,
+                false,
+                th.shadow,
+            );
+            p.rect_stroke(
+                bar,
+                0,
+                Stroke::new(1.0_f32, rgba(0x000000, 80)),
+                egui::StrokeKind::Inside,
+            );
+            let note = "Radar: US, Canada, Germany";
+            text(
+                &p,
+                Pos2::new(lr.left() + 8.0, lr.bottom() + 12.0),
+                Align2::LEFT_CENTER,
+                note,
+                11.0,
+                Color32::BLACK,
+                true,
+                Some(rgba(0xFFFFFF, 220)),
+            );
+        }
+    }
+}
+
+/// Draw one location marker; returns an action when clicked.
+fn marker(
+    ui: &mut Ui,
+    p: &egui::Painter,
+    at: Pos2,
+    m: &Marker,
+    b: Option<Brief>,
+    th: &Theme,
+    i: usize,
+) -> Option<Action> {
+    let name = m
+        .place
+        .name
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let name = draw::fit(p, &name, 11.5, true, 110.0);
+    let temp = b
+        .and_then(|b| b.temp)
+        .map(|t| crate::views::temp(Some(t)))
+        .unwrap_or_else(|| "…".into());
+    let w = draw::text_width(p, &name, 11.5, true)
+        .max(draw::text_width(p, &temp, 16.0, true) + 34.0)
+        + 18.0;
+    let card = Rect::from_min_size(at - Vec2::new(w / 2.0, 62.0), Vec2::new(w, 50.0));
+    let resp = ui.interact(
+        card.union(Rect::from_center_size(at, Vec2::splat(12.0))),
+        Id::new(("map-marker", i)),
+        Sense::click(),
+    );
+    let current = m.kind == MarkerKind::Current;
+    // Pointer
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(at.x - 7.0, card.bottom() - 1.0),
+            Pos2::new(at.x + 7.0, card.bottom() - 1.0),
+            at,
+        ],
+        if current { th.hot } else { th.card_border },
+        Stroke::NONE,
+    ));
+    draw::card(p, card, th, current || resp.hovered());
+    let tc = if th.style == Style::Broadcast {
+        th.text
+    } else {
+        Color32::BLACK
+    };
+    if let Some(b) = b {
+        draw::weather_icon(
+            p,
+            Pos2::new(card.left() + 18.0, card.top() + 18.0),
+            28.0,
+            b.code,
+            b.is_day,
+        );
+    }
+    text(
+        p,
+        Pos2::new(card.left() + 36.0, card.top() + 18.0),
+        Align2::LEFT_CENTER,
+        &temp,
+        16.0,
+        tc,
+        true,
+        th.shadow,
+    );
+    let badge = match m.kind {
+        MarkerKind::Home => Some(draw::Icon::Home),
+        MarkerKind::Favorite => Some(draw::Icon::Star(true)),
+        MarkerKind::Current => None,
+    };
+    let mut nx = card.left() + 8.0;
+    if let Some(icon) = badge {
+        draw::draw_icon(
+            p,
+            Pos2::new(nx + 6.0, card.bottom() - 11.0),
+            12.0,
+            icon,
+            th.face,
+        );
+        nx += 15.0;
+    }
+    text(
+        p,
+        Pos2::new(nx, card.bottom() - 11.0),
+        Align2::LEFT_CENTER,
+        &name,
+        11.5,
+        tc,
+        true,
+        th.shadow,
+    );
+    p.circle_filled(at, 4.0, if current { th.hot } else { th.accent });
+    p.circle_stroke(at, 4.0, Stroke::new(1.5_f32, Color32::WHITE));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (resp.clicked() && !current).then(|| Action::Go(m.place.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mercator_round_trip() {
+        let w = to_world(0.0, 0.0);
+        assert!((w.x - 0.5).abs() < 1e-6 && (w.y - 0.5).abs() < 1e-6);
+        let (lon, lat) = tile_lonlat(1, 1, 1);
+        assert!((lon - 0.0).abs() < 1e-9 && lat.abs() < 1e-9);
+    }
+
+    #[test]
+    fn coverage_filters_tiles() {
+        // z=5 tile over Kansas is NEXRAD territory, not DWD.
+        let w = to_world(38.5, -98.0);
+        let (x, y) = ((w.x * 32.0) as u32, (w.y * 32.0) as u32);
+        assert!(intersects(Layer::Nexrad, 5, x, y));
+        assert!(!intersects(Layer::Dwd, 5, x, y));
+    }
+
+    #[test]
+    fn transparent_png_is_dropped() {
+        let mut bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut bytes, 2, 2);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&[0u8; 16])
+                .unwrap();
+        }
+        assert!(decode_png(&bytes, Layer::Base).unwrap().is_none());
+    }
+}

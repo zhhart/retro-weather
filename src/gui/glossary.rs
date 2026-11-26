@@ -141,7 +141,10 @@ pub fn term(p: &egui::Painter, rect: Rect, key: &'static str, col: Color32) {
     let mut x = rect.left();
     let c = col.gamma_multiply(0.55);
     while x < rect.right() {
-        p.line_segment([Pos2::new(x, y), Pos2::new((x + 1.5).min(rect.right()), y)], Stroke::new(1.0_f32, c));
+        p.line_segment(
+            [Pos2::new(x, y), Pos2::new((x + 1.5).min(rect.right()), y)],
+            Stroke::new(1.0_f32, c),
+        );
         x += 3.0;
     }
     zone(rect, key);
@@ -154,9 +157,15 @@ pub fn show(ctx: &egui::Context, th: &Theme, enabled: bool, blocked: bool) {
         HOVER.with(|h| *h.borrow_mut() = (None, 0.0));
         return;
     }
-    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
     let now = ctx.input(|i| i.time);
-    let hit = zones.iter().rev().find(|(r, _)| r.contains(pos)).map(|(_, k)| *k);
+    let hit = zones
+        .iter()
+        .rev()
+        .find(|(r, _)| r.contains(pos))
+        .map(|(_, k)| *k);
     let since = HOVER.with(|h| {
         let mut h = h.borrow_mut();
         if h.0 != hit {
@@ -167,10 +176,14 @@ pub fn show(ctx: &egui::Context, th: &Theme, enabled: bool, blocked: bool) {
     let Some(key) = hit else { return };
     let delay = 0.45;
     if now - since < delay {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay - (now - since) + 0.01));
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+            delay - (now - since) + 0.01,
+        ));
         return;
     }
-    let Some((title, body)) = lookup(key) else { return };
+    let Some((title, body)) = lookup(key) else {
+        return;
+    };
     let p = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("glossary-tip")));
     let w = 300.0;
     let (bg, border, tc, dc) = match th.style {
@@ -188,15 +201,44 @@ pub fn show(ctx: &egui::Context, th: &Theme, enabled: bool, blocked: bool) {
     if r.bottom() > screen.bottom() - 4.0 {
         r = r.translate(Vec2::new(0.0, pos.y - 10.0 - r.bottom()));
     }
-    let rad = if th.style == Style::Classic { 0.0 } else { 4.0 };
-    p.rect_filled(r.translate(Vec2::new(2.0, 3.0)), draw::cr(rad), rgba(0x000000, 60));
+    let (bg, border, rad) = match th.mac {
+        // Classic Mac OS and Aqua tooltips: pale yellow; modern macOS: light grey.
+        Some(crate::theme::Mac::Yosemite | crate::theme::Mac::BigSur) => {
+            (hex(0xF6F6F6), hex(0xC8C8C8), 6.0)
+        }
+        Some(_) => (hex(0xFFFFC7), hex(0x8A8A8A), 0.0),
+        None => (
+            bg,
+            border,
+            if th.style == Style::Classic { 0.0 } else { 4.0 },
+        ),
+    };
+    p.rect_filled(
+        r.translate(Vec2::new(2.0, 3.0)),
+        draw::cr(rad),
+        rgba(0x000000, 60),
+    );
     p.rect_filled(r, draw::cr(rad), bg);
-    if th.style == Style::Aero {
+    if th.style == Style::Aero && th.mac.is_none() {
         // Windows 7 tooltip: white fading to pale lavender-grey.
         draw::rgrad(&p, r, rad, &[(0.0, hex(0xFFFFFF)), (1.0, hex(0xE4E5F0))]);
     }
-    p.rect_stroke(r, draw::cr(rad), Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
+    p.rect_stroke(
+        r,
+        draw::cr(rad),
+        Stroke::new(1.0_f32, border),
+        egui::StrokeKind::Inside,
+    );
     draw::info_icon(&p, r.min + Vec2::new(16.0, 16.0), 7.0);
-    text(&p, r.min + Vec2::new(30.0, 9.0), Align2::LEFT_TOP, title, 12.5, tc, true, None);
+    text(
+        &p,
+        r.min + Vec2::new(30.0, 9.0),
+        Align2::LEFT_TOP,
+        title,
+        12.5,
+        tc,
+        true,
+        None,
+    );
     p.galley(r.min + Vec2::new(10.0, 30.0), galley, dc);
 }

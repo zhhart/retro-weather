@@ -24,17 +24,26 @@ fn matches_qualifier(p: &Place, q: &str) -> bool {
         return true;
     }
     let eq = |s: &Option<String>| s.as_ref().map(|s| s.to_lowercase() == q).unwrap_or(false);
-    let starts = |s: &Option<String>| s.as_ref().map(|s| s.to_lowercase().starts_with(&q)).unwrap_or(false);
+    let starts = |s: &Option<String>| {
+        s.as_ref()
+            .map(|s| s.to_lowercase().starts_with(&q))
+            .unwrap_or(false)
+    };
     if eq(&p.country_code) || starts(&p.country) || starts(&p.admin1) || starts(&p.admin2) {
         return true;
     }
     if let Some(state) = util::us_state_name(&q) {
         return p.country_code.as_deref() == Some("US")
-            && p.admin1.as_deref().map(|a| a.eq_ignore_ascii_case(state)).unwrap_or(false);
+            && p.admin1
+                .as_deref()
+                .map(|a| a.eq_ignore_ascii_case(state))
+                .unwrap_or(false);
     }
     matches!(q.as_str(), "usa" | "us" | "america") && p.country_code.as_deref() == Some("US")
-        || matches!(q.as_str(), "uk" | "britain" | "england" | "scotland" | "wales")
-            && p.country_code.as_deref() == Some("GB")
+        || matches!(
+            q.as_str(),
+            "uk" | "britain" | "england" | "scotland" | "wales"
+        ) && p.country_code.as_deref() == Some("GB")
 }
 
 pub fn geocode(client: &Client, query: &str) -> Result<Place, String> {
@@ -80,7 +89,12 @@ pub fn maybe_us(loc: &Location) -> bool {
 pub fn resolve_query(client: &Client, q: &str) -> Result<Location, String> {
     let q = q.trim();
     if let Some((lat, lon)) = parse_coords(q) {
-        return Ok(Location { name: format!("{lat:.4}, {lon:.4}"), lat, lon, country_code: None });
+        return Ok(Location {
+            name: format!("{lat:.4}, {lon:.4}"),
+            lat,
+            lon,
+            country_code: None,
+        });
     }
     let p = geocode(client, q)?;
     Ok(Location {

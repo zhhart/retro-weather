@@ -79,9 +79,7 @@ impl Ctx {
         match speed {
             None => "--".into(),
             Some(s) => {
-                let d = dir
-                    .map(|d| format!(" {}", compass(d)))
-                    .unwrap_or_default();
+                let d = dir.map(|d| format!(" {}", compass(d))).unwrap_or_default();
                 let a = match (self.icons, dir) {
                     (true, Some(d)) => format!(" {}", wind_arrow(d)),
                     _ => String::new(),
@@ -273,7 +271,13 @@ pub fn current(ctx: &Ctx, f: &Forecast, aq: Option<&AirQuality>) -> String {
         .unwrap_or_default();
     out.push(two_col(
         ctx,
-        ("Wind", format!("{}{gusts}", ctx.wind(c.wind_speed_10m, c.wind_direction_10m))),
+        (
+            "Wind",
+            format!(
+                "{}{gusts}",
+                ctx.wind(c.wind_speed_10m, c.wind_direction_10m)
+            ),
+        ),
         None,
     ));
     out.push(two_col(
@@ -296,7 +300,11 @@ pub fn current(ctx: &Ctx, f: &Forecast, aq: Option<&AirQuality>) -> String {
         Some(("Cloud cover", ctx.pct(c.cloud_cover))),
     ));
 
-    let vis_unit = f.current_units.get("visibility").map(String::as_str).unwrap_or("m");
+    let vis_unit = f
+        .current_units
+        .get("visibility")
+        .map(String::as_str)
+        .unwrap_or("m");
     let vis = match c.visibility {
         None => "--".into(),
         Some(v) => {
@@ -361,7 +369,11 @@ pub fn current(ctx: &Ctx, f: &Forecast, aq: Option<&AirQuality>) -> String {
                 ctx,
                 (
                     "Air quality",
-                    format!("{} US AQI ({})", ctx.aqi_colored(v, true), us_aqi_category(v)),
+                    format!(
+                        "{} US AQI ({})",
+                        ctx.aqi_colored(v, true),
+                        us_aqi_category(v)
+                    ),
                 ),
                 None,
             ));
@@ -379,13 +391,21 @@ pub fn hourly(ctx: &Ctx, f: &Forecast, hours: usize) -> String {
     if start >= end {
         return format!("\n {}\n   no hourly data\n", ctx.heading("Hourly forecast"));
     }
-    let mut out = vec![format!("\n {}", ctx.heading(&format!("Hourly forecast ({} h)", end - start)))];
+    let mut out = vec![format!(
+        "\n {}",
+        ctx.heading(&format!("Hourly forecast ({} h)", end - start))
+    )];
 
-    let temps: Vec<f64> = (start..end).filter_map(|i| at(&h.temperature_2m, i)).collect();
+    let temps: Vec<f64> = (start..end)
+        .filter_map(|i| at(&h.temperature_2m, i))
+        .collect();
     if temps.len() > 2 {
         let lo = temps.iter().cloned().fold(f64::MAX, f64::min);
         let hi = temps.iter().cloned().fold(f64::MIN, f64::max);
-        let spark: String = sparkline(&temps).chars().take(ctx.width.saturating_sub(30)).collect();
+        let spark: String = sparkline(&temps)
+            .chars()
+            .take(ctx.width.saturating_sub(30))
+            .collect();
         out.push(format!(
             "   {} {}  {} {} to {}",
             ctx.dim("Trend"),
@@ -428,7 +448,10 @@ pub fn hourly(ctx: &Ctx, f: &Forecast, hours: usize) -> String {
             rpad(&ctx.temp(at(&h.apparent_temperature, i)), 7),
             rpad(&ctx.rain_pct(at(&h.precipitation_probability, i)), 6),
             rpad(&precip, 10),
-            pad(&ctx.wind(at(&h.wind_speed_10m, i), at(&h.wind_direction_10m, i)), 18),
+            pad(
+                &ctx.wind(at(&h.wind_speed_10m, i), at(&h.wind_direction_10m, i)),
+                18
+            ),
             pad(&ctx.pct(at(&h.relative_humidity_2m, i)), 6),
             pad(&ctx.uv(at(&h.uv_index, i)), 2),
             ctx.conditions(at(&h.weather_code, i), is_day),
@@ -446,7 +469,10 @@ pub fn daily(ctx: &Ctx, f: &Forecast, days: usize, detail: bool) -> String {
     let d = &f.daily;
     let start = today_index(f);
     let end = (start + days).min(d.time.len());
-    let mut out = vec![format!("\n {}", ctx.heading(&format!("{}-day forecast", end - start)))];
+    let mut out = vec![format!(
+        "\n {}",
+        ctx.heading(&format!("{}-day forecast", end - start))
+    )];
 
     let lo = (start..end)
         .filter_map(|i| at(&d.temperature_2m_min, i))
@@ -504,7 +530,10 @@ pub fn daily(ctx: &Ctx, f: &Forecast, days: usize, detail: bool) -> String {
             rpad(&ctx.rain_pct(at(&d.precipitation_probability_max, i)), 5),
             rpad(&precip, 10),
             pad(
-                &ctx.wind(at(&d.wind_speed_10m_max, i), at(&d.wind_direction_10m_dominant, i)),
+                &ctx.wind(
+                    at(&d.wind_speed_10m_max, i),
+                    at(&d.wind_direction_10m_dominant, i)
+                ),
                 15
             ),
             pad(&ctx.uv(at(&d.uv_index_max, i)), 2),
@@ -534,7 +563,11 @@ pub fn daily(ctx: &Ctx, f: &Forecast, days: usize, detail: bool) -> String {
             if let Some(ph) = at(&d.precipitation_hours, i).filter(|p| *p > 0.0) {
                 parts.push(format!("{ph:.0} h of precip"));
             }
-            out.push(format!("   {}{}", " ".repeat(11), ctx.dim(&parts.join(" · "))));
+            out.push(format!(
+                "   {}{}",
+                " ".repeat(11),
+                ctx.dim(&parts.join(" · "))
+            ));
         }
     }
     if (start..end).any(|i| at(&d.snowfall_sum, i).unwrap_or(0.0) > 0.0) {
@@ -620,7 +653,11 @@ pub fn air(ctx: &Ctx, a: &AirQuality) -> String {
     } else {
         out.push(format!(
             "   {}",
-            kv(ctx, "Pollen", format!("{} {}", pol.join(", "), ctx.dim("grains/m³")))
+            kv(
+                ctx,
+                "Pollen",
+                format!("{} {}", pol.join(", "), ctx.dim("grains/m³"))
+            )
         ));
     }
     out.join("\n") + "\n"

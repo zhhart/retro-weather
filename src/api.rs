@@ -19,28 +19,82 @@ const USER_AGENT: &str = concat!(
 
 pub type Num = Option<f64>;
 
+/// API endpoint, overridable with an environment variable (for example to use
+/// a self-hosted Open-Meteo server, which the project publishes as open source).
+fn endpoint(var: &str, default: &str) -> String {
+    std::env::var(var)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
 #[derive(Clone)]
 pub struct Client {
+    /// Uses the HTTPS proxy from the environment, if any.
     agent: ureq::Agent,
+    /// Direct connections: plain HTTP and hosts listed in NO_PROXY.
+    direct: ureq::Agent,
+    no_proxy: Vec<String>,
 }
 
 impl Client {
     pub fn new() -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout(Duration::from_secs(20))
-            .user_agent(USER_AGENT)
-            .try_proxy_from_env(true)
-            .build();
-        Client { agent }
+        let builder = || {
+            ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(10))
+                .timeout(Duration::from_secs(20))
+                .user_agent(USER_AGENT)
+        };
+        let no_proxy = std::env::var("NO_PROXY")
+            .or_else(|_| std::env::var("no_proxy"))
+            .unwrap_or_default()
+            .split(',')
+            .map(|h| h.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect();
+        Client {
+            agent: builder().try_proxy_from_env(true).build(),
+            direct: builder().build(),
+            no_proxy,
+        }
     }
 
-    fn get_text(&self, url: &str, query: &[(&str, String)], accept: &str) -> Result<String, String> {
+    /// ureq applies a proxy to every request; honour NO_PROXY and keep plain
+    /// HTTP (e.g. a local self-hosted server) off the HTTPS proxy.
+    fn agent_for(&self, url: &str) -> &ureq::Agent {
+        let host = url
+            .split("://")
+            .nth(1)
+            .unwrap_or("")
+            .split(['/', ':', '?'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1");
+        let bypass = url.starts_with("http://")
+            || local
+            || self
+                .no_proxy
+                .iter()
+                .any(|n| n == "*" || host == *n || host.ends_with(&format!(".{n}")));
+        if bypass {
+            &self.direct
+        } else {
+            &self.agent
+        }
+    }
+
+    fn get_text(
+        &self,
+        url: &str,
+        query: &[(&str, String)],
+        accept: &str,
+    ) -> Result<String, String> {
         // Retry transient transport failures (DNS hiccups, resets) and 5xx/429.
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let mut req = self.agent.get(url).set("Accept", accept);
+            let mut req = self.agent_for(url).get(url).set("Accept", accept);
             for (k, v) in query {
                 req = req.query(k, v);
             }
@@ -75,6 +129,72 @@ impl Client {
         }
     }
 
+    /// Download a binary resource (map tiles), refusing bodies over `cap` bytes.
+    pub fn get_bytes(&self, url: &str, cap: u64) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        let resp = self.agent_for(url).get(url).call().map_err(|e| match e {
+            ureq::Error::Status(code, _) => format!("HTTP {code}"),
+            e => e.to_string(),
+        })?;
+        let mut buf = Vec::with_capacity(32 * 1024);
+        resp.into_reader()
+            .take(cap + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| e.to_string())?;
+        if buf.len() as u64 > cap {
+            return Err("response too large".into());
+        }
+        Ok(buf)
+    }
+
+    /// Current conditions for several points in one request.
+    pub fn current_brief(&self, pts: &[(f64, f64)], imperial: bool) -> Result<Vec<Brief>, String> {
+        if pts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let join = |f: fn(&(f64, f64)) -> f64| {
+            pts.iter()
+                .map(|p| format!("{:.4}", f(p)))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let mut q = vec![
+            ("latitude", join(|p| p.0)),
+            ("longitude", join(|p| p.1)),
+            ("current", "temperature_2m,weather_code,is_day".to_string()),
+            ("timezone", "auto".to_string()),
+        ];
+        if imperial {
+            q.push(("temperature_unit", "fahrenheit".into()));
+        }
+        let text = self.get_text(
+            &endpoint(
+                "WEATHER_FORECAST_URL",
+                "https://api.open-meteo.com/v1/forecast",
+            ),
+            &q,
+            "application/json",
+        )?;
+        // One location returns an object, several return an array.
+        let v: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("bad response: {e}"))?;
+        let items = match v {
+            serde_json::Value::Array(a) => a,
+            other => vec![other],
+        };
+        Ok(items
+            .iter()
+            .map(|it| {
+                let c = &it["current"];
+                Brief {
+                    temp: c["temperature_2m"].as_f64(),
+                    code: c["weather_code"].as_f64(),
+                    is_day: c["is_day"].as_f64().map(|d| d > 0.5).unwrap_or(true),
+                }
+            })
+            .collect())
+    }
+
     pub fn geocode(&self, name: &str, count: u32) -> Result<Vec<Place>, String> {
         let q = [
             ("name", name.to_string()),
@@ -83,7 +203,10 @@ impl Client {
             ("format", "json".into()),
         ];
         let text = self.get_text(
-            "https://geocoding-api.open-meteo.com/v1/search",
+            &endpoint(
+                "WEATHER_GEOCODE_URL",
+                "https://geocoding-api.open-meteo.com/v1/search",
+            ),
             &q,
             "application/json",
         )?;
@@ -93,7 +216,13 @@ impl Client {
     }
 
     /// Returns the parsed forecast and the raw JSON text.
-    pub fn forecast(&self, lat: f64, lon: f64, imperial: bool, days: u32) -> Result<(Forecast, String), String> {
+    pub fn forecast(
+        &self,
+        lat: f64,
+        lon: f64,
+        imperial: bool,
+        days: u32,
+    ) -> Result<(Forecast, String), String> {
         let mut q = vec![
             ("latitude", format!("{lat:.4}")),
             ("longitude", format!("{lon:.4}")),
@@ -129,7 +258,14 @@ impl Client {
         } else {
             q.push(("wind_speed_unit", "kmh".into()));
         }
-        let text = self.get_text("https://api.open-meteo.com/v1/forecast", &q, "application/json")?;
+        let text = self.get_text(
+            &endpoint(
+                "WEATHER_FORECAST_URL",
+                "https://api.open-meteo.com/v1/forecast",
+            ),
+            &q,
+            "application/json",
+        )?;
         let f: Forecast =
             serde_json::from_str(&text).map_err(|e| format!("bad forecast response: {e}"))?;
         Ok((f, text))
@@ -151,7 +287,10 @@ impl Client {
             ("hourly", "us_aqi,european_aqi".into()),
         ];
         let text = self.get_text(
-            "https://air-quality-api.open-meteo.com/v1/air-quality",
+            &endpoint(
+                "WEATHER_AIR_URL",
+                "https://air-quality-api.open-meteo.com/v1/air-quality",
+            ),
             &q,
             "application/json",
         )?;
@@ -172,6 +311,14 @@ impl Client {
             serde_json::from_str(&text).map_err(|e| format!("bad NWS alert response: {e}"))?;
         Ok((r.features.into_iter().map(|f| f.properties).collect(), text))
     }
+}
+
+/// Minimal current conditions used for map markers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Brief {
+    pub temp: Num,
+    pub code: Num,
+    pub is_day: bool,
 }
 
 // ---------------------------------------------------------------- geocoding

@@ -8,22 +8,38 @@
 //! * Broadcast – flat, saturated TV-graphics colours with thick dark outlines
 //! * Aero      – luminous glass: soft glows, drop shadows, big specular shines
 
-use crate::theme::{hex, mix, rgba, Style, Theme};
-use eframe::egui::{epaint::Mesh, Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
+use crate::theme::{hex, mix, rgba, IconSet, Style, Theme};
+use eframe::egui::{
+    epaint::Mesh, Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2,
+};
 use std::cell::Cell;
 use std::f32::consts::{PI, TAU};
 
 thread_local! {
-    static STYLE: Cell<Style> = const { Cell::new(Style::Xp) };
+    static ICONS: Cell<IconSet> = const { Cell::new(IconSet::Xp) };
 }
 
-/// Set the style used by all icon functions (call once per frame).
-pub fn set_style(s: Style) {
-    STYLE.with(|c| c.set(s));
+/// Set the icon set used by all icon functions (call once per frame).
+pub fn set_icons(s: IconSet) {
+    ICONS.with(|c| c.set(s));
 }
 
+fn icons() -> IconSet {
+    ICONS.with(|c| c.get())
+}
+
+/// The renderer family for the current icon set.
 pub fn style() -> Style {
-    STYLE.with(|c| c.get())
+    match icons() {
+        IconSet::Xp => Style::Xp,
+        IconSet::Aero | IconSet::Flat => Style::Aero,
+        IconSet::Pixel | IconSet::PixelMac => Style::Classic,
+        IconSet::Broadcast => Style::Broadcast,
+    }
+}
+
+fn flat() -> bool {
+    icons() == IconSet::Flat
 }
 
 fn st(w: f32, c: Color32) -> Stroke {
@@ -34,24 +50,97 @@ const INK: Color32 = Color32::from_rgb(0x0B, 0x1A, 0x4A);
 
 // ------------------------------------------------------------- VGA palette
 
-mod vga {
-    use eframe::egui::Color32;
-    pub const BLACK: Color32 = Color32::from_rgb(0, 0, 0);
-    pub const MAROON: Color32 = Color32::from_rgb(0x80, 0, 0);
-    pub const GREEN: Color32 = Color32::from_rgb(0, 0x80, 0);
-    pub const OLIVE: Color32 = Color32::from_rgb(0x80, 0x80, 0);
-    pub const NAVY: Color32 = Color32::from_rgb(0, 0, 0x80);
-    pub const TEAL: Color32 = Color32::from_rgb(0, 0x80, 0x80);
-    pub const SILVER: Color32 = Color32::from_rgb(0xC0, 0xC0, 0xC0);
-    pub const GRAY: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
-    pub const RED: Color32 = Color32::from_rgb(0xFF, 0, 0);
-    pub const YELLOW: Color32 = Color32::from_rgb(0xFF, 0xFF, 0);
-    pub const BLUE: Color32 = Color32::from_rgb(0, 0, 0xFF);
-    pub const AQUA: Color32 = Color32::from_rgb(0, 0xFF, 0xFF);
-    pub const WHITE: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+/// Pixel-art palette: Windows 95 VGA colours, or softer Mac OS 8 colours.
+struct Pal {
+    black: Color32,
+    maroon: Color32,
+    green: Color32,
+    olive: Color32,
+    navy: Color32,
+    teal: Color32,
+    silver: Color32,
+    gray: Color32,
+    red: Color32,
+    yellow: Color32,
+    blue: Color32,
+    aqua: Color32,
+    white: Color32,
+}
+
+const fn c(v: u32) -> Color32 {
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+static VGA: Pal = Pal {
+    black: c(0x000000),
+    maroon: c(0x800000),
+    green: c(0x008000),
+    olive: c(0x808000),
+    navy: c(0x000080),
+    teal: c(0x008080),
+    silver: c(0xC0C0C0),
+    gray: c(0x808080),
+    red: c(0xFF0000),
+    yellow: c(0xFFFF00),
+    blue: c(0x0000FF),
+    aqua: c(0x00FFFF),
+    white: c(0xFFFFFF),
+};
+
+static MAC: Pal = Pal {
+    black: c(0x000000),
+    maroon: c(0x992200),
+    green: c(0x339933),
+    olive: c(0xCC8800),
+    navy: c(0x333399),
+    teal: c(0x337777),
+    silver: c(0xCCCCCC),
+    gray: c(0x888888),
+    red: c(0xDD2200),
+    yellow: c(0xFFCC00),
+    blue: c(0x3366CC),
+    aqua: c(0x66CCFF),
+    white: c(0xFFFFFF),
+};
+
+fn pal() -> &'static Pal {
+    if icons() == IconSet::PixelMac {
+        &MAC
+    } else {
+        &VGA
+    }
 }
 
 // ------------------------------------------------------------ pixel canvas
+
+/// Identifies a rasterised pixel-art icon for the cache below.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PixelKey {
+    Weather(Sky, bool, usize),
+    Small(Icon),
+    Info,
+    Error,
+    Warning,
+    Moon(u16),
+}
+
+thread_local! {
+    /// Rasterised pixel icons, keyed by icon and palette. Rasterising costs
+    /// hundreds of point tests and several layer copies, so it is done once.
+    static PIXEL_CACHE: std::cell::RefCell<std::collections::HashMap<(PixelKey, bool), Canvas>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Draw a cached pixel icon, rasterising it with `build` the first time.
+fn pixel_cached(key: PixelKey, p: &Painter, r: Rect, build: impl FnOnce() -> Canvas) {
+    let k = (key, icons() == IconSet::PixelMac);
+    PIXEL_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > 256 {
+            c.clear();
+        }
+        c.entry(k).or_insert_with(build).flush(p, r);
+    });
+}
 
 /// A small grid of palette pixels; shapes are given in unit coordinates.
 struct Canvas {
@@ -61,11 +150,17 @@ struct Canvas {
 
 impl Canvas {
     fn new(n: usize) -> Self {
-        Canvas { n, cells: vec![None; n * n] }
+        Canvas {
+            n,
+            cells: vec![None; n * n],
+        }
     }
     /// Unit-space centre of cell (i, j).
     fn at(&self, i: usize, j: usize) -> Vec2 {
-        Vec2::new((i as f32 + 0.5) / self.n as f32 - 0.5, (j as f32 + 0.5) / self.n as f32 - 0.5)
+        Vec2::new(
+            (i as f32 + 0.5) / self.n as f32 - 0.5,
+            (j as f32 + 0.5) / self.n as f32 - 0.5,
+        )
     }
     fn fill(&mut self, col: Color32, outline: bool, inside: impl Fn(Vec2, usize, usize) -> bool) {
         for j in 0..self.n {
@@ -89,7 +184,9 @@ impl Canvas {
         self.fill(col, ol, |p, _, _| (p - c).length() <= r);
     }
     fn rect(&mut self, min: Vec2, max: Vec2, col: Color32, ol: bool) {
-        self.fill(col, ol, |p, _, _| p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y);
+        self.fill(col, ol, |p, _, _| {
+            p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y
+        });
     }
     fn poly(&mut self, pts: &[Vec2], col: Color32, ol: bool) {
         let pts = pts.to_vec();
@@ -135,10 +232,14 @@ impl Canvas {
                 }
                 let near = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| {
                     let (x, y) = (i + dx, j + dy);
-                    x >= 0 && y >= 0 && x < n && y < n && matches!(src[(y * n + x) as usize], Some((_, true)))
+                    x >= 0
+                        && y >= 0
+                        && x < n
+                        && y < n
+                        && matches!(src[(y * n + x) as usize], Some((_, true)))
                 });
                 if near {
-                    self.cells[(j * n + i) as usize] = Some((vga::BLACK, false));
+                    self.cells[(j * n + i) as usize] = Some((pal().black, false));
                 }
             }
         }
@@ -162,7 +263,11 @@ impl Canvas {
                 }
                 let x0 = edge(i, r.left(), r.width());
                 let x1 = edge(k, r.left(), r.width());
-                p.rect_filled(Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1)), 0, col);
+                p.rect_filled(
+                    Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1)),
+                    0,
+                    col,
+                );
                 i = k;
             }
         }
@@ -216,7 +321,11 @@ fn glow(p: &Painter, c: Pos2, r_in: f32, r_out: f32, col: Color32, max_alpha: u8
         let t = i as f32 / n as f32;
         let r = r_out - (r_out - r_in) * t;
         let a = (max_alpha as f32 * (t * t) / 2.5) as u8;
-        p.circle_filled(c, r, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a));
+        p.circle_filled(
+            c,
+            r,
+            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a),
+        );
     }
 }
 
@@ -224,8 +333,14 @@ fn ellipse(p: &Painter, c: Pos2, r: Vec2, col: Color32) {
     p.add(Shape::ellipse_filled(c, r, col));
 }
 
-fn strip_mesh(outer: &[Pos2], inner: &[Pos2], col_outer: impl Fn(usize) -> Color32, col_inner: impl Fn(usize) -> Color32) -> Mesh {
-    let mut mesh = Mesh::default();
+fn strip_mesh(
+    outer: &[Pos2],
+    inner: &[Pos2],
+    col_outer: impl Fn(usize) -> Color32,
+    col_inner: impl Fn(usize) -> Color32,
+) -> Mesh {
+    let mut mesh =
+        crate::draw::mesh_with_capacity(outer.len() * 2, outer.len().saturating_sub(1) * 6);
     for i in 0..outer.len() {
         mesh.colored_vertex(outer[i], col_outer(i));
         mesh.colored_vertex(inner[i], col_inner(i));
@@ -251,21 +366,38 @@ fn crescent_pts(c: Pos2, r: f32) -> (Vec<Pos2>, Vec<Pos2>) {
     (outer.collect(), inner.collect())
 }
 
-const CLOUD_BLOBS: [(f32, f32, f32); 4] = [(-0.42, 0.10, 0.30), (-0.08, -0.12, 0.40), (0.32, 0.02, 0.32), (0.05, 0.18, 0.30)];
+const CLOUD_BLOBS: [(f32, f32, f32); 4] = [
+    (-0.42, 0.10, 0.30),
+    (-0.08, -0.12, 0.40),
+    (0.32, 0.02, 0.32),
+    (0.05, 0.18, 0.30),
+];
 
 /// Cloud silhouette (circles + base) in pixels, with radius growth `g`.
 fn cloud_shape(p: &Painter, c: Pos2, s: f32, g: f32, dy: f32, col: Color32) {
     for (x, y, r) in CLOUD_BLOBS {
         p.circle_filled(c + Vec2::new(x, y) * s + Vec2::new(0.0, dy), r * s + g, col);
     }
-    let body = Rect::from_min_max(c + Vec2::new(-0.62, 0.05) * s, c + Vec2::new(0.62, 0.42) * s);
-    p.rect_filled(body.expand(g).translate(Vec2::new(0.0, dy)), (0.2 * s).clamp(0.0, 255.0) as u8, col);
+    let body = Rect::from_min_max(
+        c + Vec2::new(-0.62, 0.05) * s,
+        c + Vec2::new(0.62, 0.42) * s,
+    );
+    p.rect_filled(
+        body.expand(g).translate(Vec2::new(0.0, dy)),
+        (0.2 * s).clamp(0.0, 255.0) as u8,
+        col,
+    );
 }
 
 fn bolt_polys(c: Pos2, s: f32) -> [Vec<Pos2>; 2] {
     let pt = |x: f32, y: f32| c + Vec2::new(x, y) * s;
     [
-        vec![pt(0.05, -0.55), pt(0.25, -0.55), pt(0.05, -0.05), pt(-0.22, -0.05)],
+        vec![
+            pt(0.05, -0.55),
+            pt(0.25, -0.55),
+            pt(0.05, -0.05),
+            pt(-0.22, -0.05),
+        ],
         vec![pt(-0.02, -0.1), pt(0.24, -0.1), pt(-0.12, 0.55)],
     ]
 }
@@ -280,7 +412,7 @@ fn star_pts(c: Pos2, r: f32) -> Vec<Pos2> {
 }
 
 fn fan_fill(p: &Painter, c: Pos2, pts: &[Pos2], centre: Color32, rim: Color32) {
-    let mut mesh = Mesh::default();
+    let mut mesh = crate::draw::mesh_with_capacity(pts.len() + 1, pts.len() * 3);
     mesh.colored_vertex(c, centre);
     for q in pts {
         mesh.colored_vertex(*q, rim);
@@ -331,7 +463,11 @@ impl Ink for Vector<'_> {
                     let n = Vec2::angled(a + PI / 2.0);
                     let base = c + d * (r * 1.2);
                     let ray = vec![base + n * r * 0.26, c + d * (r * 1.75), base - n * r * 0.26];
-                    p.add(Shape::convex_polygon(ray.clone(), Color32::WHITE, st(w + 3.0, Color32::WHITE)));
+                    p.add(Shape::convex_polygon(
+                        ray.clone(),
+                        Color32::WHITE,
+                        st(w + 3.0, Color32::WHITE),
+                    ));
                     p.add(Shape::convex_polygon(ray, hex(0xFF9C1A), st(w, INK)));
                 }
                 p.circle_filled(c, r + w + 1.8, Color32::WHITE);
@@ -342,7 +478,12 @@ impl Ink for Vector<'_> {
             Style::Aero => {
                 glow(p, c, r * 0.9, r * 2.0, hex(0xFFC640), 120);
                 glossy_disc(p, c, r, hex(0xFF8A00), hex(0xFFF3A0));
-                ellipse(p, c + Vec2::new(0.0, -0.45) * r, Vec2::new(0.62, 0.36) * r, rgba(0xFFFFFF, 150));
+                ellipse(
+                    p,
+                    c + Vec2::new(0.0, -0.45) * r,
+                    Vec2::new(0.62, 0.36) * r,
+                    rgba(0xFFFFFF, 150),
+                );
                 p.circle_stroke(c, r, st(1.0, rgba(0xFFFFFF, 90)));
             }
             _ => {
@@ -352,11 +493,19 @@ impl Ink for Vector<'_> {
                     let d = Vec2::angled(a);
                     let n = Vec2::angled(a + PI / 2.0);
                     let base = c + d * (r * 1.18);
-                    p.add(Shape::convex_polygon(vec![base + n * r * 0.17, c + d * (r * 1.62), base - n * r * 0.17], hex(0xFFB020), st(0.8, hex(0xE07B00))));
+                    p.add(Shape::convex_polygon(
+                        vec![base + n * r * 0.17, c + d * (r * 1.62), base - n * r * 0.17],
+                        hex(0xFFB020),
+                        st(0.8, hex(0xE07B00)),
+                    ));
                 }
                 p.circle_filled(c, r * 1.04, hex(0xE88A00));
                 glossy_disc(p, c, r, hex(0xFF9A00), hex(0xFFF27A));
-                p.circle_filled(c + Vec2::new(-0.35, -0.38) * r, r * 0.22, rgba(0xFFFFFF, 150));
+                p.circle_filled(
+                    c + Vec2::new(-0.35, -0.38) * r,
+                    r * 0.22,
+                    rgba(0xFFFFFF, 150),
+                );
             }
         }
     }
@@ -375,17 +524,40 @@ impl Ink for Vector<'_> {
                     let i: Vec<Pos2> = i.iter().map(|q| *q + Vec2::new(grow * 0.2, 0.0)).collect();
                     p.add(Shape::mesh(strip_mesh(&o, &i, |_| col, |_| col)));
                 }
-                p.add(Shape::mesh(strip_mesh(&outer, &inner, |_| hex(0xFFF09A), |_| hex(0xFFF09A))));
+                p.add(Shape::mesh(strip_mesh(
+                    &outer,
+                    &inner,
+                    |_| hex(0xFFF09A),
+                    |_| hex(0xFFF09A),
+                )));
             }
             Style::Aero => {
-                glow(p, c + Vec2::new(r * 0.3, 0.0), r * 0.6, r * 1.6, hex(0xBFD8FF), 110);
-                p.add(Shape::mesh(strip_mesh(&outer, &inner, |i| mix(hex(0xFFFFFF), hex(0xC7DAFF), i as f32 / n as f32), |_| hex(0xFFFFFF))));
+                glow(
+                    p,
+                    c + Vec2::new(r * 0.3, 0.0),
+                    r * 0.6,
+                    r * 1.6,
+                    hex(0xBFD8FF),
+                    110,
+                );
+                p.add(Shape::mesh(strip_mesh(
+                    &outer,
+                    &inner,
+                    |i| mix(hex(0xFFFFFF), hex(0xC7DAFF), i as f32 / n as f32),
+                    |_| hex(0xFFFFFF),
+                )));
             }
             _ => {
                 p.add(Shape::mesh(strip_mesh(
                     &outer,
                     &inner,
-                    |i| mix(mix(hex(0xFFF7C2), hex(0xE9CF6A), i as f32 / n as f32), hex(0xD8B84A), 0.25),
+                    |i| {
+                        mix(
+                            mix(hex(0xFFF7C2), hex(0xE9CF6A), i as f32 / n as f32),
+                            hex(0xD8B84A),
+                            0.25,
+                        )
+                    },
                     |i| mix(hex(0xFFF7C2), hex(0xE9CF6A), i as f32 / n as f32),
                 )));
                 p.add(Shape::line(outer, st(1.0, hex(0xC9A93A))));
@@ -398,7 +570,11 @@ impl Ink for Vector<'_> {
         match self.style {
             Style::Broadcast => {
                 let w = (s * 0.05).max(1.5);
-                let (base, top) = if dark { (hex(0x7C8BA3), hex(0xA9B6C8)) } else { (hex(0xCFDCEE), hex(0xFFFFFF)) };
+                let (base, top) = if dark {
+                    (hex(0x7C8BA3), hex(0xA9B6C8))
+                } else {
+                    (hex(0xCFDCEE), hex(0xFFFFFF))
+                };
                 cloud_shape(p, c, s, w + 1.8, 0.0, Color32::WHITE);
                 cloud_shape(p, c, s, w, 0.0, INK);
                 cloud_shape(p, c, s, 0.0, 0.0, base);
@@ -413,7 +589,14 @@ impl Ink for Vector<'_> {
                     (hex(0xBCCDE4), hex(0xE3ECF8), hex(0xFFFFFF))
                 };
                 for k in 0..3 {
-                    cloud_shape(p, c, s, 2.0 - k as f32, s * 0.06 + k as f32, rgba(0x0A2A5A, 22));
+                    cloud_shape(
+                        p,
+                        c,
+                        s,
+                        2.0 - k as f32,
+                        s * 0.06 + k as f32,
+                        rgba(0x0A2A5A, 22),
+                    );
                 }
                 cloud_shape(p, c, s, 0.0, 0.0, base);
                 for (x, y, r) in CLOUD_BLOBS {
@@ -424,7 +607,12 @@ impl Ink for Vector<'_> {
                 }
                 // Glassy rim highlight along the top of the largest puff.
                 let (x, y, r) = CLOUD_BLOBS[1];
-                let pts: Vec<Pos2> = (0..=16).map(|i| c + Vec2::new(x, y) * s + Vec2::angled(PI * 1.15 + i as f32 / 16.0 * PI * 0.7) * r * s * 0.92).collect();
+                let pts: Vec<Pos2> = (0..=16)
+                    .map(|i| {
+                        c + Vec2::new(x, y) * s
+                            + Vec2::angled(PI * 1.15 + i as f32 / 16.0 * PI * 0.7) * r * s * 0.92
+                    })
+                    .collect();
                 p.add(Shape::line(pts, st(1.5, rgba(0xFFFFFF, 200))));
             }
             _ => {
@@ -436,7 +624,11 @@ impl Ink for Vector<'_> {
                 cloud_shape(p, c, s, 1.5, 0.03 * s, edge);
                 cloud_shape(p, c, s, 0.0, 0.0, base);
                 for (x, y, r) in CLOUD_BLOBS {
-                    p.circle_filled(c + Vec2::new(x - 0.02, y - 0.06) * s, r * s * 0.86, mix(base, top, 0.75));
+                    p.circle_filled(
+                        c + Vec2::new(x - 0.02, y - 0.06) * s,
+                        r * s * 0.86,
+                        mix(base, top, 0.75),
+                    );
                 }
                 for (x, y, r) in CLOUD_BLOBS.iter().take(3) {
                     p.circle_filled(c + Vec2::new(*x - 0.05, *y - 0.1) * s, r * s * 0.55, top);
@@ -454,18 +646,56 @@ impl Ink for Vector<'_> {
                 let w = (s * 0.9).max(2.0);
                 p.line_segment([a, b], st(w + 5.0, Color32::WHITE));
                 p.line_segment([a, b], st(w + 2.5, INK));
-                p.line_segment([a, b], st(w, if freezing { hex(0x7FE6FF) } else { hex(0x3D8BFF) }));
+                p.line_segment(
+                    [a, b],
+                    st(
+                        w,
+                        if freezing {
+                            hex(0x7FE6FF)
+                        } else {
+                            hex(0x3D8BFF)
+                        },
+                    ),
+                );
             }
             Style::Aero => {
-                let col = if freezing { hex(0x8FE3F5) } else { hex(0x2C7BE8) };
+                let col = if freezing {
+                    hex(0x8FE3F5)
+                } else {
+                    hex(0x2C7BE8)
+                };
                 let s = s * 1.15;
-                p.add(Shape::convex_polygon(vec![c + Vec2::new(0.0, -1.9) * s, c + Vec2::new(0.78, -0.1) * s, c + Vec2::new(-0.78, -0.1) * s], col, Stroke::NONE));
+                p.add(Shape::convex_polygon(
+                    vec![
+                        c + Vec2::new(0.0, -1.9) * s,
+                        c + Vec2::new(0.78, -0.1) * s,
+                        c + Vec2::new(-0.78, -0.1) * s,
+                    ],
+                    col,
+                    Stroke::NONE,
+                ));
                 glossy_disc(p, c, s * 0.82, col, mix(col, Color32::WHITE, 0.6));
-                p.circle_filled(c + Vec2::new(-0.3, -0.45) * s, s * 0.22, rgba(0xFFFFFF, 220));
+                p.circle_filled(
+                    c + Vec2::new(-0.3, -0.45) * s,
+                    s * 0.22,
+                    rgba(0xFFFFFF, 220),
+                );
             }
             _ => {
-                let col = if freezing { hex(0x7FD3E8) } else { hex(0x2F7BE6) };
-                p.add(Shape::convex_polygon(vec![c + Vec2::new(0.0, -1.6) * s, c + Vec2::new(0.75, -0.1) * s, c + Vec2::new(-0.75, -0.1) * s], col, Stroke::NONE));
+                let col = if freezing {
+                    hex(0x7FD3E8)
+                } else {
+                    hex(0x2F7BE6)
+                };
+                p.add(Shape::convex_polygon(
+                    vec![
+                        c + Vec2::new(0.0, -1.6) * s,
+                        c + Vec2::new(0.75, -0.1) * s,
+                        c + Vec2::new(-0.75, -0.1) * s,
+                    ],
+                    col,
+                    Stroke::NONE,
+                ));
                 p.circle_filled(c, s * 0.8, col);
                 p.circle_filled(c + Vec2::new(-0.3, -0.3) * s, s * 0.25, rgba(0xFFFFFF, 170));
             }
@@ -502,21 +732,37 @@ impl Ink for Vector<'_> {
         match self.style {
             Style::Broadcast => {
                 for poly in bolt_polys(c, s) {
-                    p.add(Shape::convex_polygon(poly.clone(), Color32::WHITE, st((s * 0.08).max(1.5) + 3.0, Color32::WHITE)));
+                    p.add(Shape::convex_polygon(
+                        poly.clone(),
+                        Color32::WHITE,
+                        st((s * 0.08).max(1.5) + 3.0, Color32::WHITE),
+                    ));
                 }
                 for poly in bolt_polys(c, s) {
-                    p.add(Shape::convex_polygon(poly, hex(0xFFE11A), st((s * 0.08).max(1.5), INK)));
+                    p.add(Shape::convex_polygon(
+                        poly,
+                        hex(0xFFE11A),
+                        st((s * 0.08).max(1.5), INK),
+                    ));
                 }
             }
             Style::Aero => {
                 glow(p, c, s * 0.2, s * 0.75, hex(0xFFE45C), 140);
                 for poly in bolt_polys(c, s) {
-                    p.add(Shape::convex_polygon(poly, hex(0xFFE96B), st(0.8, rgba(0xFFFFFF, 200))));
+                    p.add(Shape::convex_polygon(
+                        poly,
+                        hex(0xFFE96B),
+                        st(0.8, rgba(0xFFFFFF, 200)),
+                    ));
                 }
             }
             _ => {
                 for poly in bolt_polys(c, s) {
-                    p.add(Shape::convex_polygon(poly, hex(0xFFD21F), st(1.0, hex(0xC77700))));
+                    p.add(Shape::convex_polygon(
+                        poly,
+                        hex(0xFFD21F),
+                        st(1.0, hex(0xC77700)),
+                    ));
                 }
             }
         }
@@ -540,6 +786,84 @@ impl Ink for Vector<'_> {
                 p.line_segment([a, b], st(s * 0.05, hex(0x9AA6B6)));
             }
         }
+    }
+}
+
+/// Flat, SF Symbols-like renderer (Yosemite and later).
+struct Flat<'a> {
+    p: &'a Painter,
+    c: Pos2,
+    s: f32,
+}
+
+impl Ink for Flat<'_> {
+    fn sun(&mut self, at: Vec2, r: f32) {
+        let (c, r) = (self.c + at * self.s, r * self.s);
+        for i in 0..8 {
+            let d = Vec2::angled(i as f32 * PI / 4.0);
+            self.p.line_segment(
+                [c + d * r * 1.35, c + d * r * 1.7],
+                st(r * 0.2, hex(0xFFB800)),
+            );
+            self.p
+                .circle_filled(c + d * r * 1.35, r * 0.1, hex(0xFFB800));
+            self.p
+                .circle_filled(c + d * r * 1.7, r * 0.1, hex(0xFFB800));
+        }
+        self.p.circle_filled(c, r, hex(0xFFC300));
+    }
+    fn moon(&mut self, at: Vec2, r: f32) {
+        let (outer, inner) = crescent_pts(self.c + at * self.s, r * self.s);
+        self.p.add(Shape::mesh(strip_mesh(
+            &outer,
+            &inner,
+            |_| hex(0xF5C542),
+            |_| hex(0xF5C542),
+        )));
+    }
+    fn cloud(&mut self, at: Vec2, s: f32, dark: bool) {
+        cloud_shape(
+            self.p,
+            self.c + at * self.s,
+            s * self.s,
+            0.0,
+            0.0,
+            if dark { hex(0x9AA5B4) } else { hex(0xCFD6E0) },
+        );
+    }
+    fn drop(&mut self, at: Vec2, s: f32, freezing: bool) {
+        let (c, s) = (self.c + at * self.s, s * self.s);
+        let col = if freezing {
+            hex(0x5AC8FA)
+        } else {
+            hex(0x1E90FF)
+        };
+        let (a, b) = (c + Vec2::new(0.35, -1.3) * s, c + Vec2::new(-0.25, 0.6) * s);
+        self.p.line_segment([a, b], st(s * 1.1, col));
+        self.p.circle_filled(a, s * 0.55, col);
+        self.p.circle_filled(b, s * 0.55, col);
+    }
+    fn flake(&mut self, at: Vec2, s: f32) {
+        let (c, s) = (self.c + at * self.s, s * self.s);
+        for i in 0..3 {
+            let d = Vec2::angled(i as f32 * PI / 3.0 + PI / 2.0) * s;
+            self.p
+                .line_segment([c - d, c + d], st((s * 0.3).max(1.4), hex(0x5AC8FA)));
+        }
+    }
+    fn bolt(&mut self, at: Vec2, s: f32) {
+        for poly in bolt_polys(self.c + at * self.s, s * self.s) {
+            self.p
+                .add(Shape::convex_polygon(poly, hex(0xFFC300), Stroke::NONE));
+        }
+    }
+    fn fog(&mut self, y: f32, x0: f32, w: f32) {
+        let a = self.c + Vec2::new(x0, y) * self.s;
+        let b = self.c + Vec2::new(x0 + w, y) * self.s;
+        let wd = self.s * 0.055;
+        self.p.line_segment([a, b], st(wd, hex(0xA9B3C0)));
+        self.p.circle_filled(a, wd / 2.0, hex(0xA9B3C0));
+        self.p.circle_filled(b, wd / 2.0, hex(0xA9B3C0));
     }
 }
 
@@ -575,49 +899,88 @@ impl Ink for Canvas {
     fn sun(&mut self, at: Vec2, r: f32) {
         for i in 0..8 {
             let d = Vec2::angled(i as f32 * PI / 4.0);
-            self.line(at + d * r * 1.25, at + d * r * 1.7, 0.07, vga::YELLOW, true);
+            self.line(
+                at + d * r * 1.25,
+                at + d * r * 1.7,
+                0.07,
+                pal().yellow,
+                true,
+            );
         }
-        self.disc(at, r, vga::YELLOW, true);
+        self.disc(at, r, pal().yellow, true);
         let shade = r * 0.55;
-        self.shade(vga::OLIVE, move |p, _, _| (p - at).length() <= r && (p - at).x + (p - at).y > shade);
+        self.shade(pal().olive, move |p, _, _| {
+            (p - at).length() <= r && (p - at).x + (p - at).y > shade
+        });
     }
     fn moon(&mut self, at: Vec2, r: f32) {
-        self.disc(at, r, vga::YELLOW, true);
+        self.disc(at, r, pal().yellow, true);
         let cut = at + Vec2::new(-r * 0.55, -r * 0.15);
         self.clear(move |p| (p - cut).length() <= r * 0.85);
     }
     fn cloud(&mut self, at: Vec2, s: f32, dark: bool) {
-        let (top, bottom) = if dark { (vga::SILVER, vga::GRAY) } else { (vga::WHITE, vga::SILVER) };
+        let (top, bottom) = if dark {
+            (pal().silver, pal().gray)
+        } else {
+            (pal().white, pal().silver)
+        };
         for (x, y, r) in CLOUD_BLOBS {
             self.disc(at + Vec2::new(x, y) * s, r * s, top, true);
         }
-        self.rect(at + Vec2::new(-0.62, 0.05) * s, at + Vec2::new(0.62, 0.42) * s, top, true);
+        self.rect(
+            at + Vec2::new(-0.62, 0.05) * s,
+            at + Vec2::new(0.62, 0.42) * s,
+            top,
+            true,
+        );
         let mid = at.y + 0.12 * s;
         let low = at.y + 0.24 * s;
         // Dithered transition band, then solid shade underneath.
-        self.shade(bottom, move |p, i, j| p.y > low || (p.y > mid && (i + j) % 2 == 0));
+        self.shade(bottom, move |p, i, j| {
+            p.y > low || (p.y > mid && (i + j) % 2 == 0)
+        });
     }
     fn drop(&mut self, at: Vec2, s: f32, freezing: bool) {
-        let col = if freezing { vga::AQUA } else { vga::BLUE };
-        self.line(at + Vec2::new(0.0, -s * 1.4), at + Vec2::new(0.0, s * 0.6), s * 1.2, col, false);
+        let col = if freezing { pal().aqua } else { pal().blue };
+        self.line(
+            at + Vec2::new(0.0, -s * 1.4),
+            at + Vec2::new(0.0, s * 0.6),
+            s * 1.2,
+            col,
+            false,
+        );
     }
     fn flake(&mut self, at: Vec2, s: f32) {
         for i in 0..4 {
             let d = Vec2::angled(i as f32 * PI / 4.0) * s;
-            self.line(at - d, at + d, 0.05, vga::WHITE, true);
+            self.line(at - d, at + d, 0.05, pal().white, true);
         }
     }
     fn bolt(&mut self, at: Vec2, s: f32) {
         let [a, b] = bolt_polys(Pos2::ZERO + at, s);
-        self.poly(&a.iter().map(|p| p.to_vec2()).collect::<Vec<_>>(), vga::YELLOW, true);
-        self.poly(&b.iter().map(|p| p.to_vec2()).collect::<Vec<_>>(), vga::YELLOW, true);
+        self.poly(
+            &a.iter().map(|p| p.to_vec2()).collect::<Vec<_>>(),
+            pal().yellow,
+            true,
+        );
+        self.poly(
+            &b.iter().map(|p| p.to_vec2()).collect::<Vec<_>>(),
+            pal().yellow,
+            true,
+        );
     }
     fn fog(&mut self, y: f32, x0: f32, w: f32) {
-        self.line(Vec2::new(x0, y), Vec2::new(x0 + w, y), 0.06, vga::GRAY, false);
+        self.line(
+            Vec2::new(x0, y),
+            Vec2::new(x0 + w, y),
+            0.06,
+            pal().gray,
+            false,
+        );
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Sky {
     Clear,
     Partly,
@@ -647,7 +1010,13 @@ fn sky(code: Option<f64>) -> Sky {
 
 /// Shared layout of every weather icon (unit space).
 fn compose(ink: &mut dyn Ink, kind: Sky, is_day: bool) {
-    let celestial = |ink: &mut dyn Ink, at: Vec2, r: f32| if is_day { ink.sun(at, r) } else { ink.moon(at, r) };
+    let celestial = |ink: &mut dyn Ink, at: Vec2, r: f32| {
+        if is_day {
+            ink.sun(at, r)
+        } else {
+            ink.moon(at, r)
+        }
+    };
     let v = Vec2::new;
     match kind {
         Sky::Clear => celestial(ink, v(0.0, 0.0), 0.27),
@@ -697,17 +1066,35 @@ pub fn weather_icon(p: &Painter, c: Pos2, size: f32, code: Option<f64>, is_day: 
     let kind = sky(code);
     match style() {
         Style::Classic => {
-            let mut cv = Canvas::new(grid_for(size));
-            compose(&mut Pixels(&mut cv), kind, is_day);
-            cv.flush(p, Rect::from_center_size(c, Vec2::splat(size)));
+            let n = grid_for(size);
+            pixel_cached(
+                PixelKey::Weather(kind, is_day, n),
+                p,
+                Rect::from_center_size(c, Vec2::splat(size)),
+                || {
+                    let mut cv = Canvas::new(n);
+                    compose(&mut Pixels(&mut cv), kind, is_day);
+                    cv
+                },
+            );
         }
-        s => compose(&mut Vector { p, c, s: size, style: s }, kind, is_day),
+        _ if flat() => compose(&mut Flat { p, c, s: size }, kind, is_day),
+        s => compose(
+            &mut Vector {
+                p,
+                c,
+                s: size,
+                style: s,
+            },
+            kind,
+            is_day,
+        ),
     }
 }
 
 // ============================================================ small icons
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
     Star(bool),
     Home,
@@ -726,62 +1113,99 @@ fn pixel_icon(cv: &mut Canvas, icon: Icon) {
     let v = Vec2::new;
     match icon {
         Icon::Star(filled) => {
-            let pts: Vec<Vec2> = star_pts(Pos2::ZERO, 0.46).iter().map(|p| p.to_vec2()).collect();
+            let pts: Vec<Vec2> = star_pts(Pos2::ZERO, 0.46)
+                .iter()
+                .map(|p| p.to_vec2())
+                .collect();
             if filled {
-                cv.poly(&pts, vga::YELLOW, true);
-                cv.shade(vga::OLIVE, |p, _, _| p.x + p.y > 0.22);
+                cv.poly(&pts, pal().yellow, true);
+                cv.shade(pal().olive, |p, _, _| p.x + p.y > 0.22);
             } else {
-                cv.poly(&pts, vga::SILVER, true);
+                cv.poly(&pts, pal().silver, true);
             }
         }
         Icon::Home => {
-            cv.poly(&[v(0.0, -0.44), v(0.46, 0.02), v(-0.46, 0.02)], vga::RED, true);
-            cv.rect(v(-0.34, 0.02), v(0.34, 0.42), vga::WHITE, true);
-            cv.rect(v(-0.09, 0.16), v(0.09, 0.42), vga::MAROON, false);
-            cv.rect(v(0.15, 0.1), v(0.27, 0.22), vga::TEAL, false);
+            cv.poly(
+                &[v(0.0, -0.44), v(0.46, 0.02), v(-0.46, 0.02)],
+                pal().red,
+                true,
+            );
+            cv.rect(v(-0.34, 0.02), v(0.34, 0.42), pal().white, true);
+            cv.rect(v(-0.09, 0.16), v(0.09, 0.42), pal().maroon, false);
+            cv.rect(v(0.15, 0.1), v(0.27, 0.22), pal().teal, false);
         }
         Icon::Gear => {
             for i in 0..8 {
                 let d = Vec2::angled(i as f32 * PI / 4.0);
-                cv.line(d * 0.22, d * 0.44, 0.15, vga::GRAY, true);
+                cv.line(d * 0.22, d * 0.44, 0.15, pal().gray, true);
             }
-            cv.disc(Vec2::ZERO, 0.3, vga::SILVER, true);
-            cv.shade(vga::GRAY, |p, _, _| p.x + p.y > 0.15);
+            cv.disc(Vec2::ZERO, 0.3, pal().silver, true);
+            cv.shade(pal().gray, |p, _, _| p.x + p.y > 0.15);
             cv.clear(|p| p.length() <= 0.11);
         }
         Icon::Pin => {
-            cv.poly(&[v(-0.18, 0.0), v(0.18, 0.0), v(0.0, 0.46)], vga::RED, true);
-            cv.disc(v(0.0, -0.14), 0.3, vga::RED, true);
-            cv.shade(vga::MAROON, |p, _, _| p.x > 0.1);
-            cv.disc(v(0.0, -0.14), 0.1, vga::WHITE, false);
+            cv.poly(
+                &[v(-0.18, 0.0), v(0.18, 0.0), v(0.0, 0.46)],
+                pal().red,
+                true,
+            );
+            cv.disc(v(0.0, -0.14), 0.3, pal().red, true);
+            cv.shade(pal().maroon, |p, _, _| p.x > 0.1);
+            cv.disc(v(0.0, -0.14), 0.1, pal().white, false);
         }
         Icon::Refresh => {
             for i in 0..14 {
                 let a = -PI * 0.2 + i as f32 / 13.0 * PI * 1.5;
-                cv.disc(Vec2::angled(a) * 0.3, 0.08, vga::GREEN, true);
+                cv.disc(Vec2::angled(a) * 0.3, 0.08, pal().green, true);
             }
             let a = -PI * 0.2 + PI * 1.6;
             let end = Vec2::angled(a) * 0.3;
             let d = Vec2::angled(a + PI / 2.0);
             let n = Vec2::angled(a);
-            cv.poly(&[end + d * 0.22, end + n * 0.2, end - n * 0.2], vga::GREEN, true);
+            cv.poly(
+                &[end + d * 0.22, end + n * 0.2, end - n * 0.2],
+                pal().green,
+                true,
+            );
         }
         Icon::Speaker => {
-            cv.poly(&[v(-0.4, -0.12), v(-0.16, -0.12), v(0.06, -0.36), v(0.06, 0.36), v(-0.16, 0.12), v(-0.4, 0.12)], vga::GRAY, true);
-            cv.line(v(0.2, -0.16), v(0.2, 0.16), 0.08, vga::BLACK, false);
-            cv.line(v(0.34, -0.28), v(0.34, 0.28), 0.08, vga::BLACK, false);
+            cv.poly(
+                &[
+                    v(-0.4, -0.12),
+                    v(-0.16, -0.12),
+                    v(0.06, -0.36),
+                    v(0.06, 0.36),
+                    v(-0.16, 0.12),
+                    v(-0.4, 0.12),
+                ],
+                pal().gray,
+                true,
+            );
+            cv.line(v(0.2, -0.16), v(0.2, 0.16), 0.08, pal().black, false);
+            cv.line(v(0.34, -0.28), v(0.34, 0.28), 0.08, pal().black, false);
         }
     }
 }
 
 pub fn draw_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
+    if flat() {
+        flat_icon(p, c, s, icon, col);
+        return;
+    }
     let sty = style();
     if sty == Style::Classic {
-        let mut cv = Canvas::new(16);
-        pixel_icon(&mut cv, icon);
-        cv.outline();
         let px = (s / 16.0).round().max(1.0) * 16.0;
-        cv.flush(p, Rect::from_center_size(c, Vec2::splat(px)));
+        pixel_cached(
+            PixelKey::Small(icon),
+            p,
+            Rect::from_center_size(c, Vec2::splat(px)),
+            || {
+                let mut cv = Canvas::new(16);
+                pixel_icon(&mut cv, icon);
+                cv.outline();
+                cv
+            },
+        );
         return;
     }
     let cast = sty == Style::Broadcast;
@@ -792,7 +1216,13 @@ pub fn draw_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
             let r = s * 0.55;
             let pts = star_pts(c, r);
             if !filled {
-                p.add(Shape::closed_line(pts, st(if cast { 2.0 } else { 1.4 }, if cast { Color32::WHITE } else { hex(0x8A8A8A) })));
+                p.add(Shape::closed_line(
+                    pts,
+                    st(
+                        if cast { 2.0 } else { 1.4 },
+                        if cast { Color32::WHITE } else { hex(0x8A8A8A) },
+                    ),
+                ));
                 return;
             }
             if aero {
@@ -802,14 +1232,38 @@ pub fn draw_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
                 fan_fill(p, c, &pts, hex(0xFFD21F), hex(0xFFD21F));
                 p.add(Shape::closed_line(pts, st(ink_w, INK)));
             } else {
-                fan_fill(p, c + Vec2::new(-0.15, -0.2) * r, &pts, if aero { hex(0xFFFBD0) } else { hex(0xFFF6B0) }, if aero { hex(0xE89400) } else { hex(0xF2A000) });
-                p.add(Shape::closed_line(pts, st(1.0, if aero { rgba(0xFFFFFF, 160) } else { hex(0xA86A00) })));
+                fan_fill(
+                    p,
+                    c + Vec2::new(-0.15, -0.2) * r,
+                    &pts,
+                    if aero { hex(0xFFFBD0) } else { hex(0xFFF6B0) },
+                    if aero { hex(0xE89400) } else { hex(0xF2A000) },
+                );
+                p.add(Shape::closed_line(
+                    pts,
+                    st(
+                        1.0,
+                        if aero {
+                            rgba(0xFFFFFF, 160)
+                        } else {
+                            hex(0xA86A00)
+                        },
+                    ),
+                ));
             }
         }
         Icon::Home => {
-            let roof = vec![c + Vec2::new(0.0, -0.5) * s, c + Vec2::new(0.55, 0.02) * s, c + Vec2::new(-0.55, 0.02) * s];
-            let body = Rect::from_min_max(c + Vec2::new(-0.38, 0.0) * s, c + Vec2::new(0.38, 0.45) * s);
-            let door = Rect::from_min_max(c + Vec2::new(-0.09, 0.17) * s, c + Vec2::new(0.09, 0.45) * s);
+            let roof = vec![
+                c + Vec2::new(0.0, -0.5) * s,
+                c + Vec2::new(0.55, 0.02) * s,
+                c + Vec2::new(-0.55, 0.02) * s,
+            ];
+            let body =
+                Rect::from_min_max(c + Vec2::new(-0.38, 0.0) * s, c + Vec2::new(0.38, 0.45) * s);
+            let door = Rect::from_min_max(
+                c + Vec2::new(-0.09, 0.17) * s,
+                c + Vec2::new(0.09, 0.45) * s,
+            );
             if cast {
                 p.rect_filled(body, 0, hex(0xFFF1C9));
                 p.rect_stroke(body, 0, st(ink_w, INK), StrokeKind::Middle);
@@ -820,11 +1274,36 @@ pub fn draw_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
                     p.rect_filled(body.translate(Vec2::new(1.0, 2.0)), 2, rgba(0x000000, 40));
                 }
                 let roof_col = if aero { hex(0x2F6FC9) } else { hex(0xC0392B) };
-                crate::draw::vgrad(p, body, [0.0; 4], &[(0.0, hex(0xFFF8E8)), (1.0, if aero { hex(0xDDE6F2) } else { hex(0xE6CF9A) })]);
-                p.rect_stroke(body, 0, st(1.0, if aero { hex(0x7A8FAF) } else { hex(0x7A5A20) }), StrokeKind::Inside);
-                p.add(Shape::convex_polygon(roof.clone(), roof_col, st(1.0, mix(roof_col, Color32::BLACK, 0.4))));
+                crate::draw::vgrad(
+                    p,
+                    body,
+                    [0.0; 4],
+                    &[
+                        (0.0, hex(0xFFF8E8)),
+                        (1.0, if aero { hex(0xDDE6F2) } else { hex(0xE6CF9A) }),
+                    ],
+                );
+                p.rect_stroke(
+                    body,
+                    0,
+                    st(1.0, if aero { hex(0x7A8FAF) } else { hex(0x7A5A20) }),
+                    StrokeKind::Inside,
+                );
+                p.add(Shape::convex_polygon(
+                    roof.clone(),
+                    roof_col,
+                    st(1.0, mix(roof_col, Color32::BLACK, 0.4)),
+                ));
                 if aero {
-                    p.add(Shape::convex_polygon(vec![roof[0], roof[0] + Vec2::new(0.3, 0.27) * s, roof[0] + Vec2::new(-0.3, 0.27) * s], rgba(0xFFFFFF, 70), Stroke::NONE));
+                    p.add(Shape::convex_polygon(
+                        vec![
+                            roof[0],
+                            roof[0] + Vec2::new(0.3, 0.27) * s,
+                            roof[0] + Vec2::new(-0.3, 0.27) * s,
+                        ],
+                        rgba(0xFFFFFF, 70),
+                        Stroke::NONE,
+                    ));
                 }
                 p.rect_filled(door, 0, if aero { hex(0x3A5F8F) } else { hex(0x7A4A20) });
             }
@@ -841,8 +1320,21 @@ pub fn draw_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
                 let a = i as f32 * PI / 4.0;
                 let d = Vec2::angled(a);
                 let n = Vec2::angled(a + PI / 2.0);
-                let pts = vec![c + d * s * 0.3 + n * s * 0.1, c + d * s * 0.5 + n * s * 0.08, c + d * s * 0.5 - n * s * 0.08, c + d * s * 0.3 - n * s * 0.1];
-                p.add(Shape::convex_polygon(pts, tooth, if cast { st(ink_w * 0.8, INK) } else { Stroke::NONE }));
+                let pts = vec![
+                    c + d * s * 0.3 + n * s * 0.1,
+                    c + d * s * 0.5 + n * s * 0.08,
+                    c + d * s * 0.5 - n * s * 0.08,
+                    c + d * s * 0.3 - n * s * 0.1,
+                ];
+                p.add(Shape::convex_polygon(
+                    pts,
+                    tooth,
+                    if cast {
+                        st(ink_w * 0.8, INK)
+                    } else {
+                        Stroke::NONE
+                    },
+                ));
             }
             if cast {
                 p.circle_filled(c, s * 0.36 + ink_w * 0.8, INK);
@@ -855,7 +1347,11 @@ pub fn draw_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
         }
         Icon::Pin => {
             let head = c + Vec2::new(0.0, -0.12) * s;
-            let tip = vec![c + Vec2::new(-0.2, 0.05) * s, c + Vec2::new(0.2, 0.05) * s, c + Vec2::new(0.0, 0.5) * s];
+            let tip = vec![
+                c + Vec2::new(-0.2, 0.05) * s,
+                c + Vec2::new(0.2, 0.05) * s,
+                c + Vec2::new(0.0, 0.5) * s,
+            ];
             if cast {
                 p.add(Shape::convex_polygon(tip, hex(0xFF3B2F), st(ink_w, INK)));
                 p.circle_filled(head, s * 0.3 + ink_w, INK);
@@ -863,19 +1359,36 @@ pub fn draw_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
                 p.circle_filled(head, s * 0.1, Color32::WHITE);
             } else {
                 if aero {
-                    ellipse(p, c + Vec2::new(0.06, 0.5) * s, Vec2::new(0.22, 0.07) * s, rgba(0x000000, 50));
+                    ellipse(
+                        p,
+                        c + Vec2::new(0.06, 0.5) * s,
+                        Vec2::new(0.22, 0.07) * s,
+                        rgba(0x000000, 50),
+                    );
                 }
                 p.add(Shape::convex_polygon(tip, hex(0xC0392B), Stroke::NONE));
                 glossy_disc(p, head, s * 0.3, hex(0xA82315), hex(0xFF7A66));
-                p.circle_filled(head + Vec2::new(-0.08, -0.09) * s, s * if aero { 0.12 } else { 0.08 }, rgba(0xFFFFFF, 190));
+                p.circle_filled(
+                    head + Vec2::new(-0.08, -0.09) * s,
+                    s * if aero { 0.12 } else { 0.08 },
+                    rgba(0xFFFFFF, 190),
+                );
                 if !aero {
                     p.circle_filled(head, s * 0.1, Color32::WHITE);
                 }
             }
         }
         Icon::Refresh => {
-            let col = if aero { hex(0x2A7FD4) } else if cast { hex(0x4CE04C) } else { hex(0x2E8B2E) };
-            let pts: Vec<Pos2> = (0..=20).map(|i| c + Vec2::angled(-PI * 0.2 + i as f32 / 20.0 * PI * 1.6) * s * 0.35).collect();
+            let col = if aero {
+                hex(0x2A7FD4)
+            } else if cast {
+                hex(0x4CE04C)
+            } else {
+                hex(0x2E8B2E)
+            };
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|i| c + Vec2::angled(-PI * 0.2 + i as f32 / 20.0 * PI * 1.6) * s * 0.35)
+                .collect();
             let end = pts[pts.len() - 1];
             let a = -PI * 0.2 + PI * 1.6;
             let d = Vec2::angled(a + PI / 2.0);
@@ -885,7 +1398,10 @@ pub fn draw_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
                 p.add(Shape::line(pts.clone(), st(s * 0.14 + 2.5, INK)));
                 p.add(Shape::convex_polygon(head.clone(), INK, st(2.5, INK)));
             }
-            p.add(Shape::line(pts.clone(), st(if cast { s * 0.14 } else { 2.4 }, col)));
+            p.add(Shape::line(
+                pts.clone(),
+                st(if cast { s * 0.14 } else { 2.4 }, col),
+            ));
             p.add(Shape::convex_polygon(head, col, Stroke::NONE));
             if aero {
                 p.add(Shape::line(pts, st(0.8, rgba(0xFFFFFF, 160))));
@@ -901,10 +1417,120 @@ pub fn draw_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
                 c + Vec2::new(-0.4, 0.12) * s,
             ];
             let fill = if aero { hex(0x4C6A90) } else { col };
-            p.add(Shape::convex_polygon(body, fill, if cast { st(1.0, INK) } else { Stroke::NONE }));
+            p.add(Shape::convex_polygon(
+                body,
+                fill,
+                if cast { st(1.0, INK) } else { Stroke::NONE },
+            ));
             for r in [0.22, 0.38] {
-                let pts: Vec<Pos2> = (0..=10).map(|i| c + Vec2::new(0.08, 0.0) * s + Vec2::angled(-PI / 4.0 + i as f32 / 10.0 * PI / 2.0) * r * s).collect();
+                let pts: Vec<Pos2> = (0..=10)
+                    .map(|i| {
+                        c + Vec2::new(0.08, 0.0) * s
+                            + Vec2::angled(-PI / 4.0 + i as f32 / 10.0 * PI / 2.0) * r * s
+                    })
+                    .collect();
                 p.add(Shape::line(pts, st(1.5, fill)));
+            }
+        }
+    }
+}
+
+/// SF Symbols-like flat versions of the small icons.
+fn flat_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
+    match icon {
+        Icon::Star(filled) => {
+            let pts = star_pts(c, s * 0.55);
+            if filled {
+                fan_fill(p, c, &pts, hex(0xFFCC00), hex(0xFFCC00));
+            } else {
+                p.add(Shape::closed_line(pts, st(1.4, hex(0x8E8E93))));
+            }
+        }
+        Icon::Home => {
+            let ink = hex(0x5A6B80);
+            p.add(Shape::convex_polygon(
+                vec![
+                    c + Vec2::new(0.0, -0.5) * s,
+                    c + Vec2::new(0.55, 0.02) * s,
+                    c + Vec2::new(-0.55, 0.02) * s,
+                ],
+                ink,
+                Stroke::NONE,
+            ));
+            p.rect_filled(
+                Rect::from_min_max(
+                    c + Vec2::new(-0.38, -0.02) * s,
+                    c + Vec2::new(0.38, 0.45) * s,
+                ),
+                2,
+                ink,
+            );
+            p.rect_filled(
+                Rect::from_min_max(
+                    c + Vec2::new(-0.09, 0.17) * s,
+                    c + Vec2::new(0.09, 0.45) * s,
+                ),
+                1,
+                Color32::WHITE,
+            );
+        }
+        Icon::Gear => {
+            let ink = hex(0x8E8E93);
+            for i in 0..8 {
+                let d = Vec2::angled(i as f32 * PI / 4.0);
+                p.line_segment([c + d * s * 0.28, c + d * s * 0.48], st(s * 0.16, ink));
+            }
+            p.circle_filled(c, s * 0.34, ink);
+            p.circle_filled(c, s * 0.13, col);
+        }
+        Icon::Pin => {
+            let red = hex(0xFF3B30);
+            p.add(Shape::convex_polygon(
+                vec![
+                    c + Vec2::new(-0.2, 0.05) * s,
+                    c + Vec2::new(0.2, 0.05) * s,
+                    c + Vec2::new(0.0, 0.5) * s,
+                ],
+                red,
+                Stroke::NONE,
+            ));
+            p.circle_filled(c + Vec2::new(0.0, -0.12) * s, s * 0.3, red);
+            p.circle_filled(c + Vec2::new(0.0, -0.12) * s, s * 0.11, Color32::WHITE);
+        }
+        Icon::Refresh => {
+            let blue = hex(0x007AFF);
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|i| c + Vec2::angled(-PI * 0.2 + i as f32 / 20.0 * PI * 1.6) * s * 0.35)
+                .collect();
+            let end = pts[pts.len() - 1];
+            let a = -PI * 0.2 + PI * 1.6;
+            let (d, n) = (Vec2::angled(a + PI / 2.0), Vec2::angled(a));
+            p.add(Shape::line(pts, st(s * 0.12, blue)));
+            p.add(Shape::convex_polygon(
+                vec![end + d * s * 0.22, end + n * s * 0.19, end - n * s * 0.19],
+                blue,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Speaker => {
+            let ink = hex(0x8E8E93);
+            let body = vec![
+                c + Vec2::new(-0.4, -0.12) * s,
+                c + Vec2::new(-0.18, -0.12) * s,
+                c + Vec2::new(0.05, -0.35) * s,
+                c + Vec2::new(0.05, 0.35) * s,
+                c + Vec2::new(-0.18, 0.12) * s,
+                c + Vec2::new(-0.4, 0.12) * s,
+            ];
+            p.add(Shape::convex_polygon(body, ink, Stroke::NONE));
+            for r in [0.22, 0.38] {
+                let pts: Vec<Pos2> = (0..=10)
+                    .map(|i| {
+                        c + Vec2::new(0.08, 0.0) * s
+                            + Vec2::angled(-PI / 4.0 + i as f32 / 10.0 * PI / 2.0) * r * s
+                    })
+                    .collect();
+                p.add(Shape::line(pts, st(1.6, ink)));
             }
         }
     }
@@ -914,31 +1540,94 @@ pub fn draw_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
 
 /// Information icon: blue disc with a white "i".
 pub fn info_icon(p: &Painter, c: Pos2, r: f32) {
+    if flat() {
+        p.circle_filled(c, r, hex(0x007AFF));
+        crate::draw::text(
+            p,
+            c + Vec2::new(0.0, 0.5),
+            Align2::CENTER_CENTER,
+            "i",
+            r * 1.3,
+            Color32::WHITE,
+            true,
+            None,
+        );
+        return;
+    }
     match style() {
         Style::Classic => {
-            let mut cv = Canvas::new(16);
-            cv.disc(Vec2::ZERO, 0.44, vga::WHITE, true);
-            cv.rect(Vec2::new(-0.06, -0.06), Vec2::new(0.06, 0.28), vga::BLUE, false);
-            cv.rect(Vec2::new(-0.06, -0.28), Vec2::new(0.06, -0.16), vga::BLUE, false);
-            cv.outline();
-            cv.flush(p, Rect::from_center_size(c, Vec2::splat(((r * 2.2) / 16.0).round().max(1.0) * 16.0)));
+            pixel_cached(
+                PixelKey::Info,
+                p,
+                Rect::from_center_size(c, Vec2::splat(((r * 2.2) / 16.0).round().max(1.0) * 16.0)),
+                || {
+                    let mut cv = Canvas::new(16);
+                    cv.disc(Vec2::ZERO, 0.44, pal().white, true);
+                    cv.rect(
+                        Vec2::new(-0.06, -0.06),
+                        Vec2::new(0.06, 0.28),
+                        pal().blue,
+                        false,
+                    );
+                    cv.rect(
+                        Vec2::new(-0.06, -0.28),
+                        Vec2::new(0.06, -0.16),
+                        pal().blue,
+                        false,
+                    );
+                    cv.outline();
+                    cv
+                },
+            );
         }
         Style::Broadcast => {
             p.circle_filled(c, r + 1.5, INK);
             p.circle_filled(c, r, hex(0x2F7BFF));
             p.circle_filled(c + Vec2::new(-0.3, -0.3) * r, r * 0.35, rgba(0xFFFFFF, 70));
-            crate::draw::text(p, c + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, "i", r * 1.35, Color32::WHITE, true, None);
+            crate::draw::text(
+                p,
+                c + Vec2::new(0.0, 0.5),
+                Align2::CENTER_CENTER,
+                "i",
+                r * 1.35,
+                Color32::WHITE,
+                true,
+                None,
+            );
         }
         Style::Aero => {
             glow(p, c, r, r * 1.5, hex(0x5AA9FF), 70);
             glossy_disc(p, c, r, hex(0x1250B0), hex(0x6FC0FF));
-            ellipse(p, c + Vec2::new(0.0, -0.52) * r, Vec2::new(0.55, 0.26) * r, rgba(0xFFFFFF, 100));
+            ellipse(
+                p,
+                c + Vec2::new(0.0, -0.52) * r,
+                Vec2::new(0.55, 0.26) * r,
+                rgba(0xFFFFFF, 100),
+            );
             p.circle_stroke(c, r, st(1.0, rgba(0xFFFFFF, 140)));
-            crate::draw::text(p, c + Vec2::new(0.0, 0.8), Align2::CENTER_CENTER, "i", r * 1.3, Color32::WHITE, true, Some(rgba(0x002050, 120)));
+            crate::draw::text(
+                p,
+                c + Vec2::new(0.0, 0.8),
+                Align2::CENTER_CENTER,
+                "i",
+                r * 1.3,
+                Color32::WHITE,
+                true,
+                Some(rgba(0x002050, 120)),
+            );
         }
         Style::Xp => {
             glossy_disc(p, c, r, hex(0x1D4FB8), hex(0x7FB2FF));
-            crate::draw::text(p, c + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, "i", r * 1.3, Color32::WHITE, true, None);
+            crate::draw::text(
+                p,
+                c + Vec2::new(0.0, 0.5),
+                Align2::CENTER_CENTER,
+                "i",
+                r * 1.3,
+                Color32::WHITE,
+                true,
+                None,
+            );
         }
     }
 }
@@ -950,14 +1639,38 @@ pub fn error_icon(p: &Painter, c: Pos2, r: f32) {
         p.line_segment([c + Vec2::new(-s, -s), c + Vec2::new(s, s)], st(w, col));
         p.line_segment([c + Vec2::new(s, -s), c + Vec2::new(-s, s)], st(w, col));
     };
+    if flat() {
+        p.circle_filled(c, r, hex(0xFF3B30));
+        x(r * 0.2, Color32::WHITE);
+        return;
+    }
     match style() {
         Style::Classic => {
-            let mut cv = Canvas::new(16);
-            cv.disc(Vec2::ZERO, 0.44, vga::RED, true);
-            cv.line(Vec2::new(-0.2, -0.2), Vec2::new(0.2, 0.2), 0.1, vga::WHITE, false);
-            cv.line(Vec2::new(0.2, -0.2), Vec2::new(-0.2, 0.2), 0.1, vga::WHITE, false);
-            cv.outline();
-            cv.flush(p, Rect::from_center_size(c, Vec2::splat(((r * 2.2) / 16.0).round().max(1.0) * 16.0)));
+            pixel_cached(
+                PixelKey::Error,
+                p,
+                Rect::from_center_size(c, Vec2::splat(((r * 2.2) / 16.0).round().max(1.0) * 16.0)),
+                || {
+                    let mut cv = Canvas::new(16);
+                    cv.disc(Vec2::ZERO, 0.44, pal().red, true);
+                    cv.line(
+                        Vec2::new(-0.2, -0.2),
+                        Vec2::new(0.2, 0.2),
+                        0.1,
+                        pal().white,
+                        false,
+                    );
+                    cv.line(
+                        Vec2::new(0.2, -0.2),
+                        Vec2::new(-0.2, 0.2),
+                        0.1,
+                        pal().white,
+                        false,
+                    );
+                    cv.outline();
+                    cv
+                },
+            );
         }
         Style::Broadcast => {
             p.circle_filled(c, r + 1.5, INK);
@@ -967,7 +1680,12 @@ pub fn error_icon(p: &Painter, c: Pos2, r: f32) {
         Style::Aero => {
             glow(p, c, r, r * 1.5, hex(0xFF4A3A), 70);
             glossy_disc(p, c, r, hex(0x9E0F0F), hex(0xFF7A6A));
-            ellipse(p, c + Vec2::new(0.0, -0.45) * r, Vec2::new(0.68, 0.38) * r, rgba(0xFFFFFF, 120));
+            ellipse(
+                p,
+                c + Vec2::new(0.0, -0.45) * r,
+                Vec2::new(0.68, 0.38) * r,
+                rgba(0xFFFFFF, 120),
+            );
             p.circle_stroke(c, r, st(1.0, rgba(0xFFFFFF, 140)));
             x(r * 0.22, Color32::WHITE);
         }
@@ -981,26 +1699,75 @@ pub fn error_icon(p: &Painter, c: Pos2, r: f32) {
 
 /// Warning icon: yellow triangle with a black "!".
 pub fn warning_icon(p: &Painter, c: Pos2, s: f32) {
-    let tri = vec![c + Vec2::new(0.0, -s * 0.55), c + Vec2::new(s * 0.6, s * 0.45), c + Vec2::new(-s * 0.6, s * 0.45)];
+    let tri = vec![
+        c + Vec2::new(0.0, -s * 0.55),
+        c + Vec2::new(s * 0.6, s * 0.45),
+        c + Vec2::new(-s * 0.6, s * 0.45),
+    ];
     let mark = |col: Color32| {
-        p.line_segment([c + Vec2::new(0.0, -s * 0.22), c + Vec2::new(0.0, s * 0.12)], st(s * 0.12, col));
+        p.line_segment(
+            [c + Vec2::new(0.0, -s * 0.22), c + Vec2::new(0.0, s * 0.12)],
+            st(s * 0.12, col),
+        );
         p.circle_filled(c + Vec2::new(0.0, s * 0.28), s * 0.065, col);
     };
+    if flat() {
+        p.add(Shape::convex_polygon(
+            tri,
+            hex(0xFFCC00),
+            st(s * 0.06, hex(0xFFCC00)),
+        ));
+        mark(hex(0x1C1C1E));
+        return;
+    }
     match style() {
         Style::Classic => {
-            let mut cv = Canvas::new(16);
-            cv.poly(&[Vec2::new(0.0, -0.46), Vec2::new(0.47, 0.4), Vec2::new(-0.47, 0.4)], vga::YELLOW, true);
-            cv.rect(Vec2::new(-0.04, -0.18), Vec2::new(0.04, 0.12), vga::BLACK, false);
-            cv.rect(Vec2::new(-0.04, 0.2), Vec2::new(0.04, 0.3), vga::BLACK, false);
-            cv.outline();
-            cv.flush(p, Rect::from_center_size(c, Vec2::splat((s / 16.0).round().max(1.0) * 16.0)));
+            pixel_cached(
+                PixelKey::Warning,
+                p,
+                Rect::from_center_size(c, Vec2::splat((s / 16.0).round().max(1.0) * 16.0)),
+                || {
+                    let mut cv = Canvas::new(16);
+                    cv.poly(
+                        &[
+                            Vec2::new(0.0, -0.46),
+                            Vec2::new(0.47, 0.4),
+                            Vec2::new(-0.47, 0.4),
+                        ],
+                        pal().yellow,
+                        true,
+                    );
+                    cv.rect(
+                        Vec2::new(-0.04, -0.18),
+                        Vec2::new(0.04, 0.12),
+                        pal().black,
+                        false,
+                    );
+                    cv.rect(
+                        Vec2::new(-0.04, 0.2),
+                        Vec2::new(0.04, 0.3),
+                        pal().black,
+                        false,
+                    );
+                    cv.outline();
+                    cv
+                },
+            );
         }
         Style::Broadcast => {
-            p.add(Shape::convex_polygon(tri, hex(0xFFD21F), st((s * 0.1).max(1.5), INK)));
+            p.add(Shape::convex_polygon(
+                tri,
+                hex(0xFFD21F),
+                st((s * 0.1).max(1.5), INK),
+            ));
             mark(INK);
         }
         Style::Aero => {
-            p.add(Shape::convex_polygon(tri.iter().map(|q| *q + Vec2::new(1.0, 1.5)).collect(), rgba(0x000000, 50), Stroke::NONE));
+            p.add(Shape::convex_polygon(
+                tri.iter().map(|q| *q + Vec2::new(1.0, 1.5)).collect(),
+                rgba(0x000000, 50),
+                Stroke::NONE,
+            ));
             let mut mesh = Mesh::default();
             mesh.colored_vertex(tri[0], hex(0xFFF2A0));
             mesh.colored_vertex(tri[1], hex(0xF0A800));
@@ -1011,7 +1778,11 @@ pub fn warning_icon(p: &Painter, c: Pos2, s: f32) {
             mark(hex(0x2A2A2A));
         }
         Style::Xp => {
-            p.add(Shape::convex_polygon(tri, hex(0xFFD21F), st(1.2, hex(0x8A5A00))));
+            p.add(Shape::convex_polygon(
+                tri,
+                hex(0xFFD21F),
+                st(1.2, hex(0x8A5A00)),
+            ));
             mark(Color32::BLACK);
         }
     }
@@ -1024,20 +1795,29 @@ pub fn moon_phase_icon(p: &Painter, c: Pos2, r: f32, phase: f32) {
     let waxing = phase < 0.5;
     let k = (TAU * phase).cos();
     if style() == Style::Classic {
-        let mut cv = Canvas::new(12);
-        cv.disc(Vec2::ZERO, 0.46, vga::NAVY, true);
-        cv.shade(vga::YELLOW, |q, _, _| {
-            let y = q.y / 0.46;
-            let xr = (1.0 - y * y).max(0.0).sqrt() * 0.46;
-            let term = xr * k;
-            if waxing {
-                q.x >= term.min(xr) && q.x <= xr
-            } else {
-                q.x <= -term.min(xr) && q.x >= -xr
-            }
-        });
-        cv.outline();
-        cv.flush(p, Rect::from_center_size(c, Vec2::splat(r * 2.4)));
+        // Phase only changes visibly on a 12-pixel grid every few hours.
+        let bucket = (phase * 200.0) as u16;
+        pixel_cached(
+            PixelKey::Moon(bucket),
+            p,
+            Rect::from_center_size(c, Vec2::splat(r * 2.4)),
+            || {
+                let mut cv = Canvas::new(12);
+                cv.disc(Vec2::ZERO, 0.46, pal().navy, true);
+                cv.shade(pal().yellow, |q, _, _| {
+                    let y = q.y / 0.46;
+                    let xr = (1.0 - y * y).max(0.0).sqrt() * 0.46;
+                    let term = xr * k;
+                    if waxing {
+                        q.x >= term.min(xr) && q.x <= xr
+                    } else {
+                        q.x <= -term.min(xr) && q.x >= -xr
+                    }
+                });
+                cv.outline();
+                cv
+            },
+        );
         return;
     }
     if style() == Style::Aero {
@@ -1059,8 +1839,17 @@ pub fn moon_phase_icon(p: &Painter, c: Pos2, r: f32, phase: f32) {
             c + Vec2::new(if waxing { xr * k } else { -xr * k }, r * a.sin())
         })
         .collect();
-    p.add(Shape::mesh(strip_mesh(&outer, &inner, |_| hex(0xF6EFC8), |_| hex(0xF6EFC8))));
-    let edge = if style() == Style::Broadcast { st(1.5, INK) } else { st(1.0, hex(0x8A8670)) };
+    p.add(Shape::mesh(strip_mesh(
+        &outer,
+        &inner,
+        |_| hex(0xF6EFC8),
+        |_| hex(0xF6EFC8),
+    )));
+    let edge = if style() == Style::Broadcast {
+        st(1.5, INK)
+    } else {
+        st(1.0, hex(0x8A8670))
+    };
     p.circle_stroke(c, r, edge);
 }
 
@@ -1071,7 +1860,11 @@ pub fn wind_arrow(p: &Painter, c: Pos2, size: f32, from_deg: f64, col: Color32) 
     let n = Vec2::new(-d.y, d.x);
     let tip = c + d * size * 0.5;
     let tail = c - d * size * 0.5;
-    let head = vec![tip, tip - d * size * 0.38 + n * size * 0.22, tip - d * size * 0.38 - n * size * 0.22];
+    let head = vec![
+        tip,
+        tip - d * size * 0.38 + n * size * 0.22,
+        tip - d * size * 0.38 - n * size * 0.22,
+    ];
     if style() == Style::Broadcast {
         p.line_segment([tail, tip - d * size * 0.2], st(4.0, INK));
         p.add(Shape::convex_polygon(head.clone(), INK, st(2.0, INK)));
@@ -1081,15 +1874,30 @@ pub fn wind_arrow(p: &Painter, c: Pos2, size: f32, from_deg: f64, col: Color32) 
 }
 
 /// Semicircular AQI gauge with coloured bands and a needle.
-pub fn gauge(p: &Painter, c: Pos2, r: f32, value: f64, bands: &[(f64, Color32)], max: f64, th: &Theme) {
+pub fn gauge(
+    p: &Painter,
+    c: Pos2,
+    r: f32,
+    value: f64,
+    bands: &[(f64, Color32)],
+    max: f64,
+    th: &Theme,
+) {
     let sty = style();
     let to_angle = |v: f64| PI + (v.clamp(0.0, max) / max) as f32 * PI;
-    let arc = |a0: f32, a1: f32, rr: f32| -> Vec<Pos2> { (0..=24).map(|i| c + Vec2::angled(a0 + (a1 - a0) * i as f32 / 24.0) * rr).collect() };
+    let arc = |a0: f32, a1: f32, rr: f32| -> Vec<Pos2> {
+        (0..=24)
+            .map(|i| c + Vec2::angled(a0 + (a1 - a0) * i as f32 / 24.0) * rr)
+            .collect()
+    };
     if sty == Style::Broadcast {
         p.add(Shape::line(arc(PI, TAU, r), st(r * 0.2 + 4.0, INK)));
     }
     if sty == Style::Aero {
-        p.add(Shape::line(arc(PI, TAU, r + 2.0), st(r * 0.24, rgba(0x000000, 25))));
+        p.add(Shape::line(
+            arc(PI, TAU, r + 2.0),
+            st(r * 0.24, rgba(0x000000, 25)),
+        ));
     }
     let mut prev = 0.0;
     for &(upto, col) in bands {
@@ -1103,11 +1911,20 @@ pub fn gauge(p: &Painter, c: Pos2, r: f32, value: f64, bands: &[(f64, Color32)],
             }
             Style::Aero => {
                 p.add(Shape::line(arc(a0, a1, r), st(r * 0.2, col)));
-                p.add(Shape::line(arc(a0, a1, r * 1.05), st(r * 0.06, rgba(0xFFFFFF, 140))));
+                p.add(Shape::line(
+                    arc(a0, a1, r * 1.05),
+                    st(r * 0.06, rgba(0xFFFFFF, 140)),
+                ));
             }
             Style::Xp => {
-                p.add(Shape::line(arc(a0, a1, r), st(r * 0.2, mix(col, Color32::BLACK, 0.15))));
-                p.add(Shape::line(arc(a0, a1, r * 1.04), st(r * 0.07, mix(col, Color32::WHITE, 0.35))));
+                p.add(Shape::line(
+                    arc(a0, a1, r),
+                    st(r * 0.2, mix(col, Color32::BLACK, 0.15)),
+                ));
+                p.add(Shape::line(
+                    arc(a0, a1, r * 1.04),
+                    st(r * 0.07, mix(col, Color32::WHITE, 0.35)),
+                ));
             }
         }
         prev = upto;
@@ -1117,8 +1934,14 @@ pub fn gauge(p: &Painter, c: Pos2, r: f32, value: f64, bands: &[(f64, Color32)],
     }
     if sty == Style::Classic {
         // Divider ticks between bands, drawn in black like a 95-era chart.
-        p.add(Shape::line(arc(PI, TAU, r - r * 0.1), st(1.0, Color32::BLACK)));
-        p.add(Shape::line(arc(PI, TAU, r + r * 0.1), st(1.0, Color32::BLACK)));
+        p.add(Shape::line(
+            arc(PI, TAU, r - r * 0.1),
+            st(1.0, Color32::BLACK),
+        ));
+        p.add(Shape::line(
+            arc(PI, TAU, r + r * 0.1),
+            st(1.0, Color32::BLACK),
+        ));
     }
     let a = to_angle(value);
     let tip = c + Vec2::angled(a) * (r * 0.92);
@@ -1126,15 +1949,27 @@ pub fn gauge(p: &Painter, c: Pos2, r: f32, value: f64, bands: &[(f64, Color32)],
     match sty {
         Style::Classic => {
             p.line_segment([c, tip], st(2.0, Color32::BLACK));
-            p.rect_filled(Rect::from_center_size(c, Vec2::splat(r * 0.18)), 0, Color32::BLACK);
+            p.rect_filled(
+                Rect::from_center_size(c, Vec2::splat(r * 0.18)),
+                0,
+                Color32::BLACK,
+            );
         }
         Style::Broadcast => {
-            p.add(Shape::convex_polygon(vec![c + n, tip, c - n], Color32::WHITE, st(1.5, INK)));
+            p.add(Shape::convex_polygon(
+                vec![c + n, tip, c - n],
+                Color32::WHITE,
+                st(1.5, INK),
+            ));
             p.circle_filled(c, r * 0.11 + 1.5, INK);
             p.circle_filled(c, r * 0.11, th.accent);
         }
         _ => {
-            p.add(Shape::convex_polygon(vec![c + n, tip, c - n], th.text, Stroke::NONE));
+            p.add(Shape::convex_polygon(
+                vec![c + n, tip, c - n],
+                th.text,
+                Stroke::NONE,
+            ));
             glossy_disc(p, c, r * 0.1, hex(0x333333), hex(0xBBBBBB));
         }
     }
@@ -1147,17 +1982,25 @@ mod tests {
     #[test]
     fn canvas_rasterises_and_outlines() {
         let mut cv = Canvas::new(16);
-        cv.disc(Vec2::ZERO, 0.25, vga::YELLOW, true);
+        cv.disc(Vec2::ZERO, 0.25, pal().yellow, true);
         let filled = cv.cells.iter().filter(|c| c.is_some()).count();
         assert!(filled > 30 && filled < 80, "{filled}");
         cv.outline();
-        let black = cv.cells.iter().filter(|c| matches!(c, Some((col, _)) if *col == vga::BLACK)).count();
+        let black = cv
+            .cells
+            .iter()
+            .filter(|c| matches!(c, Some((col, _)) if *col == pal().black))
+            .count();
         assert!(black > 10, "{black}");
     }
 
     #[test]
     fn polygon_test() {
-        let tri = [Vec2::new(0.0, -0.4), Vec2::new(0.4, 0.4), Vec2::new(-0.4, 0.4)];
+        let tri = [
+            Vec2::new(0.0, -0.4),
+            Vec2::new(0.4, 0.4),
+            Vec2::new(-0.4, 0.4),
+        ];
         assert!(point_in_poly(Vec2::new(0.0, 0.1), &tri));
         assert!(!point_in_poly(Vec2::new(0.4, -0.3), &tri));
     }

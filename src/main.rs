@@ -3,12 +3,12 @@
 mod render;
 
 use render::Ctx;
+use std::io::IsTerminal;
+use std::process::ExitCode;
 use weather::api::{AirQuality, Alert, Client};
 use weather::config::Config;
 use weather::location::{imperial_country, maybe_us, resolve_query, Location};
 use weather::util;
-use std::io::IsTerminal;
-use std::process::ExitCode;
 
 const HELP: &str = "\
 weather - current conditions, forecasts, air quality and alerts in your terminal
@@ -89,15 +89,28 @@ fn parse_args() -> Result<Option<Opts>, String> {
     let mut i = 0;
 
     // Value for a flag that takes a required argument ("--x v" or "--x=v").
-    fn req(args: &[String], i: &mut usize, inline: Option<String>, flag: &str) -> Result<String, String> {
+    fn req(
+        args: &[String],
+        i: &mut usize,
+        inline: Option<String>,
+        flag: &str,
+    ) -> Result<String, String> {
         if let Some(v) = inline {
             return Ok(v);
         }
         *i += 1;
-        args.get(*i).cloned().ok_or(format!("{flag} requires a value"))
+        args.get(*i)
+            .cloned()
+            .ok_or(format!("{flag} requires a value"))
     }
     // Optional numeric value: consumed only if the next arg is a number in range.
-    fn opt_num(args: &[String], i: &mut usize, inline: Option<String>, max: usize, flag: &str) -> Result<Option<usize>, String> {
+    fn opt_num(
+        args: &[String],
+        i: &mut usize,
+        inline: Option<String>,
+        max: usize,
+        flag: &str,
+    ) -> Result<Option<usize>, String> {
         if let Some(v) = inline {
             return v
                 .parse::<usize>()
@@ -131,8 +144,12 @@ fn parse_args() -> Result<Option<Opts>, String> {
                 return Ok(None);
             }
             "-n" | "--now" => o.now = true,
-            "-H" | "--hourly" => o.hourly = Some(opt_num(&args, &mut i, inline, 384, "--hourly")?.unwrap_or(24)),
-            "-d" | "--daily" => o.daily = Some(opt_num(&args, &mut i, inline, 16, "--daily")?.unwrap_or(7)),
+            "-H" | "--hourly" => {
+                o.hourly = Some(opt_num(&args, &mut i, inline, 384, "--hourly")?.unwrap_or(24))
+            }
+            "-d" | "--daily" => {
+                o.daily = Some(opt_num(&args, &mut i, inline, 16, "--daily")?.unwrap_or(7))
+            }
             "-a" | "--air" => o.air = true,
             "-A" | "--alerts" => o.alerts = true,
             "-f" | "--full" => o.full = true,
@@ -145,7 +162,11 @@ fn parse_args() -> Result<Option<Opts>, String> {
                 match v.as_str() {
                     "metric" | "m" | "si" | "c" => o.units = Some("metric".into()),
                     "imperial" | "i" | "us" | "f" => o.units = Some("imperial".into()),
-                    _ => return Err(format!("unknown unit system '{v}' (use metric or imperial)")),
+                    _ => {
+                        return Err(format!(
+                            "unknown unit system '{v}' (use metric or imperial)"
+                        ))
+                    }
                 }
             }
             "--12h" => o.clock = Some("12".into()),
@@ -183,7 +204,12 @@ fn parse_args() -> Result<Option<Opts>, String> {
 
 fn resolve(client: &Client, o: &Opts, cfg: &Config) -> Result<Location, String> {
     if let (Some(lat), Some(lon)) = (o.lat, o.lon) {
-        return Ok(Location { name: format!("{lat:.4}, {lon:.4}"), lat, lon, country_code: None });
+        return Ok(Location {
+            name: format!("{lat:.4}, {lon:.4}"),
+            lat,
+            lon,
+            country_code: None,
+        });
     }
     if o.lat.is_some() || o.lon.is_some() {
         return Err("--lat and --lon must be used together".into());
@@ -194,7 +220,10 @@ fn resolve(client: &Client, o: &Opts, cfg: &Config) -> Result<Location, String> 
     }
     match (cfg.lat, cfg.lon) {
         (Some(lat), Some(lon)) => Ok(Location {
-            name: cfg.name.clone().unwrap_or_else(|| format!("{lat:.4}, {lon:.4}")),
+            name: cfg
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("{lat:.4}, {lon:.4}")),
             lat,
             lon,
             country_code: cfg.country_code.clone(),
@@ -223,12 +252,16 @@ fn search(client: &Client, ctx: &Ctx, q: &str) -> Result<(), String> {
             ctx.dim(&format!("{} {pop}", p.timezone.clone().unwrap_or_default()))
         );
     }
-    println!("{}", ctx.dim("\nUse coordinates directly, e.g. weather 51.5085,-0.1257"));
+    println!(
+        "{}",
+        ctx.dim("\nUse coordinates directly, e.g. weather 51.5085,-0.1257")
+    );
     Ok(())
 }
 
 fn join<T>(h: std::thread::ScopedJoinHandle<'_, Result<T, String>>) -> Result<T, String> {
-    h.join().unwrap_or_else(|_| Err("worker thread failed".into()))
+    h.join()
+        .unwrap_or_else(|_| Err("worker thread failed".into()))
 }
 
 fn raw<T>(r: &Option<Result<(T, String), String>>) -> String {
@@ -239,7 +272,9 @@ fn raw<T>(r: &Option<Result<(T, String), String>>) -> String {
 }
 
 fn run() -> Result<(), String> {
-    let Some(o) = parse_args()? else { return Ok(()) };
+    let Some(o) = parse_args()? else {
+        return Ok(());
+    };
     let mut cfg = Config::load();
     let client = Client::new();
 
@@ -253,7 +288,13 @@ fn run() -> Result<(), String> {
         .unwrap_or(80usize);
 
     if let Some(q) = &o.search {
-        let ctx = Ctx { color, icons: false, clock12: false, imperial: false, width };
+        let ctx = Ctx {
+            color,
+            icons: false,
+            clock12: false,
+            imperial: false,
+            width,
+        };
         return search(&client, &ctx, q);
     }
 
@@ -266,7 +307,13 @@ fn run() -> Result<(), String> {
         Some(c) => c == "12",
         None => imperial,
     };
-    let ctx = Ctx { color, icons: !o.no_icons, clock12, imperial, width };
+    let ctx = Ctx {
+        color,
+        icons: !o.no_icons,
+        clock12,
+        imperial,
+        width,
+    };
 
     if o.save {
         cfg.name = Some(loc.name.clone());
@@ -280,7 +327,14 @@ fn run() -> Result<(), String> {
             cfg.clock = o.clock.clone();
         }
         let p = cfg.save()?;
-        eprintln!("{}", ctx.dim(&format!("Saved default location '{}' to {}", loc.name, p.display())));
+        eprintln!(
+            "{}",
+            ctx.dim(&format!(
+                "Saved default location '{}' to {}",
+                loc.name,
+                p.display()
+            ))
+        );
     }
 
     // Decide which sections to show.
@@ -288,7 +342,13 @@ fn run() -> Result<(), String> {
     let (show_now, hourly, daily, show_air, show_alerts) = if o.compact {
         (false, None, None, false, false)
     } else if o.full {
-        (true, Some(o.hourly.unwrap_or(24)), Some(o.daily.unwrap_or(10)), true, true)
+        (
+            true,
+            Some(o.hourly.unwrap_or(24)),
+            Some(o.daily.unwrap_or(10)),
+            true,
+            true,
+        )
     } else if explicit {
         (o.now, o.hourly, o.daily, o.air, o.alerts)
     } else {
@@ -305,13 +365,16 @@ fn run() -> Result<(), String> {
 
     // Fetch all sources concurrently.
     type R<T> = Option<Result<T, String>>;
-    let (fc, aq, al): (Result<_, String>, R<(AirQuality, String)>, R<(Vec<Alert>, String)>) =
-        std::thread::scope(|s| {
-            let air = want_air.then(|| s.spawn(|| client.air_quality(loc.lat, loc.lon)));
-            let alr = want_alerts.then(|| s.spawn(|| client.nws_alerts(loc.lat, loc.lon)));
-            let fc = client.forecast(loc.lat, loc.lon, imperial, days);
-            (fc, air.map(join), alr.map(join))
-        });
+    let (fc, aq, al): (
+        Result<_, String>,
+        R<(AirQuality, String)>,
+        R<(Vec<Alert>, String)>,
+    ) = std::thread::scope(|s| {
+        let air = want_air.then(|| s.spawn(|| client.air_quality(loc.lat, loc.lon)));
+        let alr = want_alerts.then(|| s.spawn(|| client.nws_alerts(loc.lat, loc.lon)));
+        let fc = client.forecast(loc.lat, loc.lon, imperial, days);
+        (fc, air.map(join), alr.map(join))
+    });
     let (forecast, forecast_raw) = fc?;
 
     if o.json {

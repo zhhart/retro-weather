@@ -1,6 +1,6 @@
 [package]
 name = "weather"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "Lightweight terminal weather app using Open-Meteo and NOAA/NWS open data"
 license = "MIT"
@@ -21,12 +21,15 @@ required-features = ["gui"]
 
 [features]
 default = ["gui"]
-gui = ["dep:eframe", "dep:rodio", "dep:rfd"]
+gui = ["dep:eframe", "dep:rodio", "dep:rfd", "dep:png"]
+# Developer tool: print heap statistics from weather-gui every few seconds.
+alloc-stats = ["gui"]
 
 [dependencies]
 ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs", "gzip"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+png = { version = "0.17", optional = true }
 rodio = { version = "0.20", optional = true, default-features = false, features = ["wav", "vorbis", "flac", "symphonia-mp3"] }
 rfd = { version = "0.15", optional = true, default-features = false, features = ["xdg-portal", "async-std"] }
 eframe = { version = "0.31", optional = true, default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
