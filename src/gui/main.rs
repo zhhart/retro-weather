@@ -7,6 +7,7 @@ mod alloc_stats;
 #[global_allocator]
 static GLOBAL: alloc_stats::Counting = alloc_stats::Counting;
 
+mod desktop;
 mod draw;
 mod glossary;
 mod icons;
@@ -66,6 +67,12 @@ struct App {
     notice: Option<(String, Instant)>,
     tab: Tab,
     theme_menu: bool,
+    /// Desktop layout state: forecast page, hours/days, feature panel, search.
+    desk_page: usize,
+    desk_hours: bool,
+    desk_panel: usize,
+    desk_search: bool,
+    desk_search_focus: bool,
     #[cfg(feature = "alloc-stats")]
     stats: (Instant, u64, usize),
     start: Instant,
@@ -111,6 +118,11 @@ impl App {
             notice: None,
             tab: Tab::Overview,
             theme_menu: false,
+            desk_page: 0,
+            desk_hours: false,
+            desk_panel: 0,
+            desk_search: false,
+            desk_search_focus: false,
             #[cfg(feature = "alloc-stats")]
             stats: (Instant::now(), 0, 0),
             start: Instant::now(),
@@ -2284,6 +2296,13 @@ impl eframe::App for App {
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
                 let full = ui.max_rect();
+                if self.th().layout == theme::Layout::Desktop {
+                    toast_area = desktop::show(self, ui, full, maximized, now);
+                    if !maximized {
+                        resize_handles(ui, full);
+                    }
+                    return;
+                }
                 let client = window_chrome(self, ui, full, maximized);
 
                 let tb = Rect::from_min_size(client.min, Vec2::new(client.width(), 40.0));

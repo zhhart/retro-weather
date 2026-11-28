@@ -25,7 +25,7 @@ Windows and Linux:
 | Windows XP style | XP Blue, XP Olive Green, XP Silver |
 | Windows Vista / 7 style | Aero Sky, Aero Twilight, Aero Leaf (translucent glass frame where the desktop supports transparency) |
 | Windows 95 style | Classic 95 Standard, Teal, Desert, Eggplant, Brick, Rose, Spruce |
-| TV weather broadcast style | Local Forecast 2000s, Local Forecast 90s (with a scrolling "Weather Update" ticker and station clock) |
+| TV weather broadcast style | Weather Desktop 2007 (its own layout, see below), Local Forecast 2000s, Local Forecast 90s (with a scrolling "Weather Update" ticker and station clock) |
 
 macOS:
 
@@ -34,7 +34,7 @@ macOS:
 | Classic Mac OS | Platinum (Mac OS 8-9): striped title bar, close/zoom/collapse boxes, outlined buttons with the heavy default ring, barber-pole progress, Mac-palette pixel icons |
 | Mac OS X | Aqua Blue and Aqua Graphite (10.0-10.4): pinstripes, gel buttons, glossy traffic lights, blue barber pole; Leopard (10.5-10.9): unified grey title bar and toolbar, blue-grey source list |
 | Modern macOS | Yosemite (10.10-10.15) and Big Sur (11+): flat controls, vibrant sidebar, segmented controls, flat SF Symbols-style icons |
-| TV weather broadcast style | Local Forecast 2000s, Local Forecast 90s |
+| TV weather broadcast style | Weather Desktop 2007, Local Forecast 2000s, Local Forecast 90s |
 
 On macOS every theme (including the broadcast ones) uses Mac window controls on the left and a
 centred title; Settings is called Preferences (⌘,), ⌘R refreshes and ⌘W closes. Notifications
@@ -42,6 +42,17 @@ appear as Growl-style panels (Aqua/Leopard) or Notification Center banners (Yose
 Preview the Mac themes on another platform with `weather-gui --mac-themes`.
 
 ![macOS Aqua theme](screenshots/macos-aqua-overview.png)
+
+**Weather Desktop 2007** recreates the look and arrangement of mid-2000s desktop weather
+programs rather than a Windows window: a navy sidebar with the clock, connection status and glossy
+navigation buttons (the selected one turns gold), a header with the location drop-down and text
+links, large current conditions with a wind compass, a "Choose your forecast" strip that pages
+through 3-day or 3-hour columns, a gold feature box (Right Now / Sun & Moon / Air Quality with
+Back and Next) and a Weather Alerts box. It shows the same data and settings as the other themes;
+nothing was added and there are no ads. Pick it from the Theme link in its header or with
+`--theme cast-desktop`.
+
+![Weather Desktop 2007 theme](screenshots/desktop-2007-overview.png)
 
 **Icons match the theme style.** Weather icons, toolbar and menu icons, alert/info/error icons, the
 moon phase, wind arrows and the air-quality gauges are drawn by one of four renderers:

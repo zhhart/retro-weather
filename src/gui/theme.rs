@@ -32,6 +32,14 @@ pub enum Mac {
     BigSur,
 }
 
+/// Window layout: the standard toolbar + tabs, or the 2000s "weather desktop"
+/// layout with a navy sidebar, big current-conditions block and forecast columns.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Layout {
+    Standard,
+    Desktop,
+}
+
 /// Which icon renderer a theme uses.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum IconSet {
@@ -67,6 +75,7 @@ pub struct Theme {
     pub style: Style,
     pub mac: Option<Mac>,
     pub icons: IconSet,
+    pub layout: Layout,
 
     // Window chrome
     pub title: Stops,
@@ -197,6 +206,7 @@ fn xp(p: XpPalette) -> Theme {
         style: Style::Xp,
         mac: None,
         icons: IconSet::Xp,
+        layout: Layout::Standard,
         title: vec![
             (0.0, hex(t[0])),
             (0.09, hex(t[1])),
@@ -311,6 +321,7 @@ fn classic(
         style: Style::Classic,
         mac: None,
         icons: IconSet::Pixel,
+        layout: Layout::Standard,
         title: flat(hex(title)),
         title_text: hex(title_text),
         frame: f,
@@ -390,6 +401,7 @@ fn aero(id: &'static str, name: &'static str, glass: u32, glass_dark: u32, brigh
         style: Style::Aero,
         mac: None,
         icons: IconSet::Aero,
+        layout: Layout::Standard,
         title: vec![
             (0.0, a(mix(g, white, bright), 225)),
             (0.45, a(mix(g, white, bright * 0.35), 212)),
@@ -486,6 +498,7 @@ fn broadcast(p: CastPalette) -> Theme {
         style: Style::Broadcast,
         mac: None,
         icons: IconSet::Broadcast,
+        layout: Layout::Standard,
         title: vec![
             (0.0, hex(p.title[0])),
             (0.5, hex(p.title[1])),
@@ -602,6 +615,7 @@ fn mac_base(
         style: Style::Aero,
         mac: Some(mac),
         icons,
+        layout: Layout::Standard,
         title: chrome.clone(),
         title_text: hex(0x222222),
         frame: hex(0x9A9A9A),
@@ -760,6 +774,36 @@ fn modern(id: &'static str, name: &'static str, mac: Mac) -> Theme {
     t
 }
 
+/// Mid-2000s desktop weather app look: navy sidebar with glossy nav buttons,
+/// white panels with blue headers, orange accents and a gold feature panel.
+fn desktop_2007() -> Theme {
+    let mut t = xp(XpPalette {
+        id: "cast-desktop",
+        name: "Weather Desktop 2007",
+        title: [0x3A63C4, 0x24499F, 0x1C3D96, 0x163282, 0x0F2463],
+        title_text: 0xFFFFFF,
+        frame: 0x1C3D96,
+        pane: (0x2A4FB0, 0x13307D),
+        group_head_end: 0xCFE0F7,
+        group_head_text: 0x1D3E93,
+        group_body: 0xFFFFFF,
+        accent: 0x2156C0,
+        card_end: 0xEEF4FC,
+        card_border: 0xB7CCEA,
+        chart: 0x2B6BD8,
+    });
+    t.group = "Broadcast";
+    t.layout = Layout::Desktop;
+    t.body = flat(hex(0xFFFFFF));
+    t.page = flat(hex(0xFFFFFF));
+    t.header_row = vec![(0.0, hex(0xE4EEFB)), (1.0, hex(0xC9DBF4))];
+    t.header_text = hex(0x1D3E93);
+    t.hot = hex(0xF5A623);
+    t.warm = hex(0xC2410C);
+    t.cool = hex(0x1D4ED8);
+    t
+}
+
 /// Themes for the platform: macOS builds get Mac and broadcast themes,
 /// other platforms get Windows and broadcast themes.
 pub fn for_platform(mac: bool) -> Vec<Theme> {
@@ -772,7 +816,7 @@ pub fn for_platform(mac: bool) -> Vec<Theme> {
             modern("mac-yosemite", "Yosemite (10.10-10.15)", Mac::Yosemite),
             modern("mac-bigsur", "Big Sur (11+)", Mac::BigSur),
         ];
-        v.extend(all().into_iter().filter(|t| t.style == Style::Broadcast));
+        v.extend(all().into_iter().filter(|t| t.group == "Broadcast"));
         v
     } else {
         all()
@@ -885,6 +929,7 @@ pub fn all() -> Vec<Theme> {
             0xFFFFFF,
             0x2F5F2F,
         ),
+        desktop_2007(),
         broadcast(CastPalette {
             id: "cast-2000s",
             name: "Local Forecast 2000s",
