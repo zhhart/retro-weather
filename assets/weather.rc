@@ -1,8 +1,8 @@
 1 ICON "weather.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,5,0,0
-PRODUCTVERSION 0,5,0,0
+FILEVERSION 0,6,0,0
+PRODUCTVERSION 0,6,0,0
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -12,8 +12,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Weather - forecasts, air quality and alerts"
       VALUE "ProductName", "Weather"
-      VALUE "FileVersion", "0.5.0"
-      VALUE "ProductVersion", "0.5.0"
+      VALUE "FileVersion", "0.6.0"
+      VALUE "ProductVersion", "0.6.0"
       VALUE "LegalCopyright", "MIT License. Weather data by Open-Meteo.com (CC BY 4.0)"
     END
   END
