@@ -13,6 +13,12 @@ on:
 permissions:
   contents: write
 
+# Publishing a release on the website also pushes its tag, which would start
+# two identical builds; keep only the newest build per branch or tag.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -67,7 +73,11 @@ jobs:
           path: dist/*.tar.gz
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Attach what built even if no hosted macOS runner was available.
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/v') &&
+      needs.test.result == 'success' && needs.windows.result == 'success' &&
+      needs.linux.result == 'success'
     needs: [test, macos, windows, linux]
     runs-on: ubuntu-latest
     steps:
