@@ -6,6 +6,9 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+  # A release created on the GitHub website gets the builds attached too.
+  release:
+    types: [published]
 
 permissions:
   contents: write
@@ -74,4 +77,11 @@ jobs:
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --title "Weather $GITHUB_REF_NAME" --generate-notes
+        run: |
+          # Attach to the release if it already exists (made on the website),
+          # otherwise create it (a tag pushed from git).
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --title "Weather $GITHUB_REF_NAME" --generate-notes
+          fi
