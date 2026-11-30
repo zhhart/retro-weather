@@ -38,6 +38,16 @@ pub enum Mac {
 pub enum Layout {
     Standard,
     Desktop,
+    /// Standard layout with an animated holiday scene banner above the views.
+    Scene(Scene),
+}
+
+/// Animated holiday scenes (see scene.rs).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scene {
+    FrontYard,
+    LivingRoom,
+    Fireside,
 }
 
 /// Which icon renderer a theme uses.
@@ -63,6 +73,7 @@ pub fn group_label(group: &str) -> &'static str {
         "MacClassic" => "Classic Mac OS",
         "MacOSX" => "Mac OS X",
         "MacModern" => "Modern macOS",
+        "Holiday" => "Holiday scenes",
         _ => "TV weather broadcast style",
     }
 }
@@ -806,6 +817,81 @@ fn desktop_2007() -> Theme {
 
 /// Themes for the platform: macOS builds get Mac and broadcast themes,
 /// other platforms get Windows and broadcast themes.
+/// Festive XP-style theme with an animated scene banner.
+fn holiday(p: XpPalette, scene: Scene, body: u32, hot: u32) -> Theme {
+    let mut t = xp(p);
+    t.group = "Holiday";
+    t.layout = Layout::Scene(scene);
+    t.body = flat(hex(body));
+    t.hot = hex(hot);
+    t
+}
+
+fn holidays() -> Vec<Theme> {
+    vec![
+        holiday(
+            XpPalette {
+                id: "holiday-house",
+                name: "Holiday Front Yard",
+                title: [0x9CC3CC, 0x6F9FAB, 0x5E909C, 0x51818D, 0x3E6772],
+                title_text: 0xFFFFFF,
+                frame: 0x557F8A,
+                pane: (0xB5D0D6, 0x8DB3BC),
+                group_head_end: 0xCFE2E6,
+                group_head_text: 0x8E1B1B,
+                group_body: 0xE7F0F2,
+                accent: 0xB3261E,
+                card_end: 0xEEF5F6,
+                card_border: 0x9DBEC6,
+                chart: 0xB3261E,
+            },
+            Scene::FrontYard,
+            0xF3F1EA,
+            0xD62F27,
+        ),
+        holiday(
+            XpPalette {
+                id: "holiday-living",
+                name: "Holiday Living Room",
+                title: [0x4F9E6A, 0x2E7D4A, 0x267042, 0x1F6339, 0x164A2A],
+                title_text: 0xFFFFFF,
+                frame: 0x22663D,
+                pane: (0xF2E6CC, 0xDCC79F),
+                group_head_end: 0xE9D9B5,
+                group_head_text: 0x1F5E36,
+                group_body: 0xFBF5E8,
+                accent: 0x1F6B3B,
+                card_end: 0xF8F0DF,
+                card_border: 0xCDB88E,
+                chart: 0xB3261E,
+            },
+            Scene::LivingRoom,
+            0xF7F0E1,
+            0xC8102E,
+        ),
+        holiday(
+            XpPalette {
+                id: "holiday-fireside",
+                name: "Holiday Fireside",
+                title: [0xE0605A, 0xC0322F, 0xAE2A28, 0x962222, 0x701818],
+                title_text: 0xFFFFFF,
+                frame: 0x962222,
+                pane: (0xF0D9B5, 0xD9B184),
+                group_head_end: 0xF0DDBE,
+                group_head_text: 0x8A1C1C,
+                group_body: 0xFBF1E2,
+                accent: 0xA52A2A,
+                card_end: 0xF9EEDC,
+                card_border: 0xD5B38A,
+                chart: 0xC2410C,
+            },
+            Scene::Fireside,
+            0xF6EEDF,
+            0xE0A526,
+        ),
+    ]
+}
+
 pub fn for_platform(mac: bool) -> Vec<Theme> {
     if mac {
         let mut v = vec![
@@ -816,7 +902,11 @@ pub fn for_platform(mac: bool) -> Vec<Theme> {
             modern("mac-yosemite", "Yosemite (10.10-10.15)", Mac::Yosemite),
             modern("mac-bigsur", "Big Sur (11+)", Mac::BigSur),
         ];
-        v.extend(all().into_iter().filter(|t| t.group == "Broadcast"));
+        v.extend(
+            all()
+                .into_iter()
+                .filter(|t| t.group == "Broadcast" || t.group == "Holiday"),
+        );
         v
     } else {
         all()
@@ -824,7 +914,7 @@ pub fn for_platform(mac: bool) -> Vec<Theme> {
 }
 
 pub fn all() -> Vec<Theme> {
-    vec![
+    let mut v = vec![
         xp(XpPalette {
             id: "xp-blue",
             name: "XP Blue",
@@ -958,5 +1048,7 @@ pub fn all() -> Vec<Theme> {
             ticker: (0x0C0A3A, 0x06051F),
             ticker_text: 0xFFFF66,
         }),
-    ]
+    ];
+    v.extend(holidays());
+    v
 }

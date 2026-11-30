@@ -26,6 +26,7 @@ Windows and Linux:
 | Windows Vista / 7 style | Aero Sky, Aero Twilight, Aero Leaf (translucent glass frame where the desktop supports transparency) |
 | Windows 95 style | Classic 95 Standard, Teal, Desert, Eggplant, Brick, Rose, Spruce |
 | TV weather broadcast style | Weather Desktop 2007 (its own layout, see below), Local Forecast 2000s, Local Forecast 90s (with a scrolling "Weather Update" ticker and station clock) |
+| Holiday scenes | Holiday Front Yard, Holiday Living Room, Holiday Fireside (animated scenes, see below) |
 
 macOS:
 
@@ -35,6 +36,7 @@ macOS:
 | Mac OS X | Aqua Blue and Aqua Graphite (10.0-10.4): pinstripes, gel buttons, glossy traffic lights, blue barber pole; Leopard (10.5-10.9): unified grey title bar and toolbar, blue-grey source list |
 | Modern macOS | Yosemite (10.10-10.15) and Big Sur (11+): flat controls, vibrant sidebar, segmented controls, flat SF Symbols-style icons |
 | TV weather broadcast style | Weather Desktop 2007, Local Forecast 2000s, Local Forecast 90s |
+| Holiday scenes | Holiday Front Yard, Holiday Living Room, Holiday Fireside |
 
 On macOS every theme (including the broadcast ones) uses Mac window controls on the left and a
 centred title; Settings is called Preferences (⌘,), ⌘R refreshes and ⌘W closes. Notifications
@@ -53,6 +55,27 @@ nothing was added and there are no ads. Pick it from the Theme link in its heade
 `--theme cast-desktop`.
 
 ![Weather Desktop 2007 theme](screenshots/desktop-2007-overview.png)
+
+**Holiday scenes.** Three festive themes put an animated scene above the forecast views:
+
+- Holiday Front Yard: a ranch house with lights along the eaves, lit shrubs and a waving
+  inflatable penguin
+- Holiday Living Room: the tree beside the big front window, which looks out on the street
+- Holiday Fireside: a crackling fire with stockings, the tree, and a window onto the back yard
+
+The scenes follow the selected location's real conditions and local time. The sky follows
+sunrise and sunset (dawn and dusk colours, the sun's position, stars and the moon in its actual
+phase), clouds follow cloud cover, and rain, drizzle, snow, sleet, fog and thunderstorm lightning
+follow the current weather code, drifting with the wind. Snow settles on roofs and lawns while it
+is snowing. Outdoor lights switch on around dusk; rooms are lit by daylight by day and by lamps,
+the tree and the fire at night. Ambient motion includes twinkling lights, the swaying penguin,
+flickering flames and rising embers, and swaying stockings and trees. The animation redraws at
+about 20 frames per second while the window is focused, 10 in the background and not at all
+while minimised; pick a non-holiday theme if you want the app completely idle between updates.
+
+![Holiday Front Yard at night](screenshots/holiday-front-yard-night.png)
+![Holiday Living Room during snow](screenshots/holiday-living-room-snow.png)
+![Holiday Fireside on a rainy night](screenshots/holiday-fireside-rain.png)
 
 **Icons match the theme style.** Weather icons, toolbar and menu icons, alert/info/error icons, the
 moon phase, wind arrows and the air-quality gauges are drawn by one of four renderers:

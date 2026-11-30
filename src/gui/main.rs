@@ -14,6 +14,7 @@ mod icons;
 mod map;
 mod mem;
 mod notify;
+mod scene;
 mod settings;
 mod theme;
 mod views;
@@ -2327,10 +2328,39 @@ impl eframe::App for App {
                     let clock12 = self.clock12();
                     views::task_pane(ui, pane, self.th(), self.data.as_ref(), clock12);
                 }
-                let main = Rect::from_min_max(
+                let mut main = Rect::from_min_max(
                     Pos2::new(body.left() + pane_w + 10.0, body.top() + 10.0),
                     body.max - Vec2::new(10.0, 8.0),
                 );
+                if let theme::Layout::Scene(kind) = self.th().layout {
+                    // Animated holiday scene above the views.
+                    let bh = (main.height() * 0.34).clamp(110.0, 230.0);
+                    let banner = Rect::from_min_size(main.min, Vec2::new(main.width(), bh));
+                    let t = self.start.elapsed().as_secs_f32();
+                    let frame = self.th().frame;
+                    scene::show(
+                        ui,
+                        banner,
+                        kind,
+                        self.data.as_ref(),
+                        t,
+                        self.clock12(),
+                        frame,
+                    );
+                    main.min.y = banner.bottom() + 8.0;
+                    // Ambient animation: ~20 fps focused, ~10 fps in the
+                    // background, nothing while minimised.
+                    let (focused, minimized) = ui.ctx().input(|i| {
+                        (
+                            i.viewport().focused.unwrap_or(true),
+                            i.viewport().minimized.unwrap_or(false),
+                        )
+                    });
+                    if !minimized {
+                        let ms = if focused { 50 } else { 100 };
+                        ui.ctx().request_repaint_after(Duration::from_millis(ms));
+                    }
+                }
                 tab_area(self, ui, main, now);
                 status_bar(self, ui, sb, now);
                 // Toolbar last so its popups and balloon sit above the content.
