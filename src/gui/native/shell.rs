@@ -1440,28 +1440,39 @@ impl Shell {
             Some(h) => format!("Near {}", h.name.split(',').next().unwrap_or("here")),
             None => "Near this place".into(),
         };
-        let filters = row(
-            8.0,
-            vec![
-                entry(
-                    "ev-search",
-                    self.core.events.search_text(),
-                    "Filter events",
-                    true,
-                )
-                .width(200.0),
-                choice_enabled("ev-cat", cats, cat_sel, true),
-                choice(
-                    "ev-sort",
-                    &["Newest first", "Nearest first", "By type"],
-                    sort_sel,
-                ),
-                check_enabled("ev-near", near_label, settings.events_near, here.is_some()),
-                choice_enabled("ev-radius", radius_items, radius_sel, settings.events_near),
-                spacer(),
-                button("ev-refresh", "Refresh"),
-            ],
-        );
+        let a = vec![
+            entry(
+                "ev-search",
+                self.core.events.search_text(),
+                "Filter events",
+                true,
+            )
+            .width(190.0),
+            choice_enabled("ev-cat", cats, cat_sel, true),
+            choice(
+                "ev-sort",
+                &["Newest first", "Nearest first", "By type"],
+                sort_sel,
+            ),
+        ];
+        let b = vec![
+            check_enabled("ev-near", near_label, settings.events_near, here.is_some()),
+            choice_enabled("ev-radius", radius_items, radius_sel, settings.events_near),
+            spacer(),
+            button("ev-refresh", "Refresh"),
+        ];
+        // One row on wide windows, two on narrower ones.
+        let filters = if self.width > 1180.0 {
+            row(8.0, a.into_iter().chain(b).collect())
+        } else {
+            col(
+                8.0,
+                vec![
+                    row(8.0, a.into_iter().chain([spacer()]).collect()),
+                    row(8.0, b),
+                ],
+            )
+        };
         let status = match (&self.core.events.error, self.core.events.loading()) {
             (_, true) if feed_len == 0 => "Loading natural events from NASA EONET…".to_string(),
             (Some(e), _) if feed_len == 0 => format!("Could not load natural events: {e}"),
@@ -1917,13 +1928,14 @@ impl Shell {
         match base {
             // ---- toolbar and navigation
             "nav" => {
-                if let Some(i) = sel(&ev) {
-                    let items = self.sidebar();
-                    if let Some(it) = items.get(i) {
+                let items = self.sidebar();
+                match sel(&ev).and_then(|i| items.get(i)) {
+                    Some(it) if it.page != self.page => {
                         self.page = it.page;
+                        fx.push(Effect::Chrome);
                     }
+                    _ => return Vec::new(),
                 }
-                fx.push(Effect::Chrome);
             }
             "page" => {
                 if let Some(p) = Page::ALL.iter().find(|p| p.label() == arg) {

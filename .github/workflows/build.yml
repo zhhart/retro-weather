@@ -56,16 +56,35 @@ jobs:
           name: weather-windows
           path: dist/*.zip
 
+  # The System look on Linux (GTK 4.14 / libadwaita 1.5) needs a newer build
+  # host than the retro app, which stays on 22.04 to run on older systems.
+  linux-gtk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libgtk-4-dev libadwaita-1-dev
+      - run: cargo build --release --features gtk --bin weather-gui-gtk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weather-gui-gtk
+          path: target/release/weather-gui-gtk
+
   linux:
+    needs: [linux-gtk]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo build --release --bins
+      - uses: actions/download-artifact@v4
+        with:
+          name: weather-gui-gtk
+          path: gtk-bin
       - run: |
           v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           mkdir -p dist/weather-linux-x64
           cp target/release/weather-gui target/release/weather dist/weather-linux-x64/
+          install -m 755 gtk-bin/weather-gui-gtk dist/weather-linux-x64/
           tar -C dist -czf "dist/Weather-$v-linux-x64.tar.gz" weather-linux-x64
       - uses: actions/upload-artifact@v4
         with:
@@ -84,6 +103,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          # The packaged builds only (not the bare weather-gui-gtk binary).
+          pattern: weather-[lmw]*
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}

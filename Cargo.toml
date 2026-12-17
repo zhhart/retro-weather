@@ -19,9 +19,16 @@ name = "weather-gui"
 path = "src/gui/main.rs"
 required-features = ["gui"]
 
+[[bin]]
+name = "weather-gui-gtk"
+path = "src/gui/gtk_main.rs"
+required-features = ["gtk"]
+
 [features]
 default = ["gui"]
 gui = ["dep:eframe", "dep:rodio", "dep:rfd", "dep:png"]
+# Linux: the native System look as a separate GTK 4 / libadwaita program.
+gtk = ["gui", "dep:gtk", "dep:adw"]
 # Developer tool: print heap statistics from weather-gui every few seconds.
 alloc-stats = ["gui"]
 
@@ -32,6 +39,8 @@ serde_json = "1"
 png = { version = "0.17", optional = true }
 rodio = { version = "0.20", optional = true, default-features = false, features = ["wav", "vorbis", "flac", "symphonia-mp3"] }
 rfd = { version = "0.15", optional = true, default-features = false, features = ["xdg-portal", "async-std"] }
+gtk = { package = "gtk4", version = "0.11", optional = true, features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.9", optional = true, features = ["v1_5"] }
 eframe = { version = "0.31", optional = true, default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 
 [profile.release]

@@ -49,9 +49,85 @@ impl Default for Surface {
     }
 }
 
+/// The OS interface font (regular, bold) as files, when found.
+fn system_font_files() -> Option<(Vec<u8>, Option<Vec<u8>>, u32, u32)> {
+    #[cfg(windows)]
+    {
+        let r = std::fs::read("C:\\Windows\\Fonts\\segoeui.ttf").ok()?;
+        let b = std::fs::read("C:\\Windows\\Fonts\\segoeuib.ttf").ok();
+        Some((r, b, 0, 0))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Helvetica Neue: face 0 regular, face 1 bold.
+        let r = std::fs::read("/System/Library/Fonts/HelveticaNeue.ttc").ok()?;
+        let faces = if r.len() >= 12 && &r[0..4] == b"ttcf" {
+            u32::from_be_bytes([r[8], r[9], r[10], r[11]])
+        } else {
+            1
+        };
+        Some((r, None, 0, if faces >= 2 { 1 } else { 0 }))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let find = |pat: &str| {
+            std::process::Command::new("fc-match")
+                .args(["-f", "%{file}", pat])
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .filter(|p| p.ends_with(".ttf") || p.ends_with(".otf"))
+        };
+        let reg = find("sans-serif")?;
+        let bold = find("sans-serif:bold").filter(|b| *b != reg);
+        let r = std::fs::read(&reg).ok()?;
+        let b = bold.and_then(|b| std::fs::read(b).ok());
+        Some((r, b, 0, 0))
+    }
+}
+
+/// Fonts for painted content: the OS interface font when available, plus the
+/// "bold" family the shared painting code uses.
+fn fonts() -> egui::FontDefinitions {
+    use egui::{FontData, FontDefinitions, FontFamily};
+    static FONTS: std::sync::OnceLock<FontDefinitions> = std::sync::OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let mut f = FontDefinitions::default();
+            let mut bold_family: Vec<String> = Vec::new();
+            if let Some((reg, bold, ri, bi)) = system_font_files() {
+                let mut rd = FontData::from_owned(reg.clone());
+                rd.index = ri;
+                f.font_data.insert("sys".into(), Arc::new(rd));
+                f.families
+                    .entry(FontFamily::Proportional)
+                    .or_default()
+                    .insert(0, "sys".into());
+                let mut bd = match bold {
+                    Some(b) => FontData::from_owned(b),
+                    None => FontData::from_owned(reg),
+                };
+                bd.index = bi;
+                f.font_data.insert("sys-bold".into(), Arc::new(bd));
+                bold_family.push("sys-bold".into());
+            }
+            bold_family.extend(
+                f.families
+                    .get(&FontFamily::Proportional)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+            f.families
+                .insert(FontFamily::Name("bold".into()), bold_family);
+            f
+        })
+        .clone()
+}
+
 impl Surface {
     pub fn new() -> Surface {
         let ctx = Context::default();
+        ctx.set_fonts(fonts());
         ctx.set_zoom_factor(1.0);
         let repaint = Arc::new(AtomicBool::new(true));
         let flag = repaint.clone();
@@ -249,5 +325,41 @@ mod tests {
             )
             .unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn scene_frame_time() {
+        let mut s = Surface::new();
+        let size = Vec2::new(820.0, 200.0);
+        let t0 = Instant::now();
+        let mut tess = Duration::ZERO;
+        for k in 0..20 {
+            let t = k as f32 * 0.1;
+            let ts = Instant::now();
+            let _ = s.ctx.run(RawInput::default(), |_| {});
+            tess += ts.elapsed();
+            s.render(size, 1.0, None, |ui, r| {
+                crate::scene::show(
+                    ui,
+                    r,
+                    crate::theme::Scene::FrontYard,
+                    None,
+                    t,
+                    false,
+                    Color32::TRANSPARENT,
+                );
+            });
+        }
+        eprintln!(
+            "avg frame {:?} (empty run {:?})",
+            t0.elapsed() / 20,
+            tess / 20
+        );
     }
 }

@@ -660,11 +660,7 @@ impl MapState {
                 Vec2::new(draw::text_width(&p, msg, 12.5, true) + 24.0, 26.0),
             );
             draw::card(&p, r, th, false);
-            let tc = if th.style == Style::Broadcast {
-                th.text
-            } else {
-                Color32::BLACK
-            };
+            let tc = ink(th);
             text(
                 &p,
                 r.center(),
@@ -873,11 +869,7 @@ impl MapState {
         }
 
         // Layers card
-        let tc = if th.style == Style::Broadcast {
-            th.text
-        } else {
-            Color32::BLACK
-        };
+        let tc = ink(th);
         let lc = Rect::from_min_size(
             Pos2::new(panel.left(), panel.bottom() + 6.0),
             Vec2::new(pw, 56.0),
@@ -957,11 +949,7 @@ impl MapState {
                     (1.0, hex(0xD8141F)),
                 ],
             );
-            let tc = if th.style == Style::Broadcast {
-                th.text
-            } else {
-                Color32::BLACK
-            };
+            let tc = ink(th);
             text(
                 &p,
                 Pos2::new(lr.left() + 8.0, bar.center().y),
@@ -1149,11 +1137,7 @@ impl MapState {
             p.circle_filled(at, s / 2.0 + 4.0, rgba(0xFFFFFF, 200));
             p.circle_stroke(at, s / 2.0 + 4.0, Stroke::new(2.0_f32, th.hot));
             crate::icons::event_icon(p, at, s, &e.category);
-            let tc = if th.style == Style::Broadcast {
-                th.text
-            } else {
-                Color32::BLACK
-            };
+            let tc = ink(th);
             let dc = if th.style == Style::Broadcast {
                 th.dim
             } else {
@@ -1277,11 +1261,7 @@ fn marker(
         Stroke::NONE,
     ));
     draw::card(p, card, th, current || resp.hovered());
-    let tc = if th.style == Style::Broadcast {
-        th.text
-    } else {
-        Color32::BLACK
-    };
+    let tc = ink(th);
     if let Some(b) = b {
         draw::weather_icon(
             p,
@@ -1369,5 +1349,15 @@ mod tests {
                 .unwrap();
         }
         assert!(decode_png(&bytes, Layer::Base).unwrap().is_none());
+    }
+}
+
+/// Text colour on map cards: the theme's own text for broadcast and System
+/// (dark mode) looks, black on the light retro cards.
+fn ink(th: &Theme) -> Color32 {
+    if th.style == Style::Broadcast || th.group == "System" {
+        th.text
+    } else {
+        Color32::BLACK
     }
 }

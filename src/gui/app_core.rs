@@ -36,6 +36,7 @@ pub struct Update {
 }
 
 impl Update {
+    #[allow(dead_code)]
     pub fn any(&self) -> bool {
         self.data_changed || self.events_changed || self.error_changed || !self.notes.is_empty()
     }
@@ -317,6 +318,7 @@ impl Core {
     }
 
     /// Seconds until the next automatic refresh, if one is scheduled.
+    #[allow(dead_code)]
     pub fn next_refresh_secs(&self) -> Option<u64> {
         let mins = self.settings.refresh_mins;
         if mins == 0 || self.data.is_none() {

@@ -704,23 +704,36 @@ pub fn layout<'a>(
     rect: Rect,
     out: &mut Vec<Placed<'a>>,
 ) {
+    layout_tip(m, n, key, rect, out, None)
+}
+
+/// `tip` is inherited from containers that carry a tooltip.
+fn layout_tip<'a>(
+    m: &mut dyn Metrics,
+    n: &'a Node,
+    key: &str,
+    rect: Rect,
+    out: &mut Vec<Placed<'a>>,
+    tip: Option<&'a str>,
+) {
+    let tip = n.tip.as_deref().or(tip);
     let inner = rect.shrink(n.pad);
     match &n.kind {
         Kind::Leaf(l) => out.push(Placed {
             key: key.to_string(),
             rect: inner,
             leaf: l,
-            tip: n.tip.as_deref(),
+            tip,
         }),
         Kind::Panel { bg, pad, child } => {
             out.push(Placed {
                 key: format!("{key}#panel"),
                 rect: inner,
                 leaf: bg,
-                tip: None,
+                tip,
             });
             let ck = child_key(key, 0, child);
-            layout(m, child, &ck, inner.shrink(*pad), out);
+            layout_tip(m, child, &ck, inner.shrink(*pad), out, tip);
         }
         Kind::Col {
             gap,
@@ -762,7 +775,7 @@ pub fn layout<'a>(
                     _ => inner.left(),
                 };
                 let r = Rect::from_min_size(Pos2::new(x, y), s);
-                layout(m, c, &child_key(key, i, c), r, out);
+                layout_tip(m, c, &child_key(key, i, c), r, out, tip);
                 y += s.y + gap;
             }
         }
@@ -806,7 +819,7 @@ pub fn layout<'a>(
                     _ => inner.top(),
                 };
                 let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
-                layout(m, c, &child_key(key, i, c), r, out);
+                layout_tip(m, c, &child_key(key, i, c), r, out, tip);
                 x += w + gap;
             }
         }
@@ -832,7 +845,7 @@ pub fn layout<'a>(
                             Pos2::new(x, y + (h - ch) / 2.0),
                             Vec2::new(*w, ch),
                         );
-                        layout(m, c, &child_key(key, i, c), rr, out);
+                        layout_tip(m, c, &child_key(key, i, c), rr, out, tip);
                     }
                     x += w + gap.x;
                 }
@@ -984,6 +997,8 @@ pub enum Ev {
     Value(f32),
     /// Table row activated (double-click / Enter).
     Activate(usize),
+    /// Pointer input on a canvas.
+    Canvas(super::canvas::Input),
 }
 
 #[cfg(test)]
