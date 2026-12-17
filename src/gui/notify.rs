@@ -20,6 +20,9 @@ pub struct Note {
     pub severe: bool,
     /// Clicking opens the Alerts tab.
     pub is_alert: bool,
+    /// Clicking opens the Natural Events tab (with this event selected
+    /// unless empty).
+    pub event: Option<String>,
 }
 
 // ------------------------------------------------------------------- rules
@@ -68,6 +71,7 @@ impl Watcher {
                     body: format!("In effect{until}. Click for details and safety advice."),
                     severe,
                     is_alert: true,
+                    event: None,
                 });
             }
         }
@@ -105,6 +109,7 @@ impl Watcher {
                             ),
                             severe: false,
                             is_alert: false,
+                            event: None,
                         });
                         self.last_rain.insert(loc.clone(), Instant::now());
                         break;
@@ -136,6 +141,7 @@ impl Watcher {
                     ),
                     severe: false,
                     is_alert: false,
+                    event: None,
                 });
                 self.freeze_day.insert(loc.clone(), today.clone());
             }
@@ -156,6 +162,7 @@ impl Watcher {
                         body: format!("UV index up to {uv:.0} ({}). Use shade, a hat and sunscreen around midday.", util::uv_category(uv)),
                         severe: false,
                         is_alert: false,
+                        event: None,
                     });
                     self.uv_day.insert(loc.clone(), today.clone());
                 }
@@ -552,6 +559,7 @@ pub struct Toasts {
 
 pub enum ToastClick {
     OpenAlerts,
+    OpenEvent(String),
 }
 
 impl Toasts {
@@ -637,6 +645,8 @@ impl Toasts {
                         dismiss.push(t.id);
                         if t.note.is_alert {
                             action = Some(ToastClick::OpenAlerts);
+                        } else if let Some(id) = &t.note.event {
+                            action = Some(ToastClick::OpenEvent(id.clone()));
                         }
                     }
                     if resp.hovered() {
@@ -1056,7 +1066,7 @@ fn paint_toast(ui: &mut egui::Ui, r: Rect, th: &Theme, n: &Note) -> Rect {
             let gpos = Pos2::new(tx, body.top() + 30.0);
             let pc = p.with_clip_rect(Rect::from_min_max(gpos, body.max - Vec2::new(4.0, 4.0)));
             pc.galley(gpos, g, hex(0x202020));
-            if n.is_alert {
+            if n.is_alert || n.event.is_some() {
                 text(
                     &p,
                     Pos2::new(body.right() - 8.0, body.bottom() - 6.0),

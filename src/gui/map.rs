@@ -19,6 +19,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use weather::api::{Brief, Client};
 use weather::config::Favorite;
+use weather::eonet::Event;
 
 const TILE: f32 = 256.0;
 /// Most textures kept per layer group; older ones are evicted (each is 256 KiB of GPU memory).
@@ -387,12 +388,25 @@ pub struct Marker {
 
 pub enum Action {
     Go(Favorite),
+    /// Open the Natural Events tab with this event selected.
+    EventDetails(String),
+}
+
+/// Persisted layer options.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Layers {
+    pub events: bool,
+    /// Radar opacity in percent (10..=100).
+    pub radar_opacity: u32,
 }
 
 pub struct MapState {
     center: Vec2,
     zoom: f32,
     fitted: bool,
+    /// Points to frame on the next draw (set by `focus`).
+    focus_pts: Option<Vec<Vec2>>,
+    pub selected_event: Option<String>,
     pub radar: bool,
     tiles: Tiles,
     briefs: Vec<Option<Brief>>,
@@ -407,6 +421,8 @@ impl MapState {
             center: Vec2::new(0.5, 0.4),
             zoom: 3.0,
             fitted: false,
+            focus_pts: None,
+            selected_event: None,
             radar: true,
             tiles: Tiles::new(),
             briefs: Vec::new(),
@@ -433,21 +449,37 @@ impl MapState {
         rect.center() + (w - self.center) * self.world_px()
     }
 
-    fn fit(&mut self, rect: Rect, markers: &[Marker]) {
-        if markers.is_empty() {
-            return;
+    /// Frame these (lat, lon) points on the next draw.
+    pub fn focus(&mut self, pts: &[(f64, f64)]) {
+        if !pts.is_empty() {
+            self.focus_pts = Some(pts.iter().map(|(a, b)| to_world(*a, *b)).collect());
+            self.fitted = true;
         }
+    }
+
+    fn fit(&mut self, rect: Rect, markers: &[Marker]) {
         let pts: Vec<Vec2> = markers
             .iter()
             .map(|m| to_world(m.place.lat, m.place.lon))
             .collect();
+        self.fit_world(rect, &pts);
+    }
+
+    fn fit_world(&mut self, rect: Rect, pts: &[Vec2]) {
+        if pts.is_empty() {
+            return;
+        }
         let (mut lo, mut hi) = (pts[0], pts[0]);
-        for p in &pts {
+        for p in pts {
             lo = lo.min(*p);
             hi = hi.max(*p);
         }
         self.center = (lo + hi) / 2.0;
         let span = (hi - lo).max(Vec2::splat(1e-6));
+        if span.x < 1e-4 && span.y < 1e-4 {
+            self.zoom = 7.0;
+            return;
+        }
         let z = ((rect.width() * 0.7) / (span.x * TILE))
             .min((rect.height() * 0.6) / (span.y * TILE))
             .log2();
@@ -510,6 +542,8 @@ impl MapState {
         th: &Theme,
         client: &Client,
         markers: &[Marker],
+        events: &[&Event],
+        layers: &mut Layers,
         imperial: bool,
     ) -> Option<Action> {
         let ctx = ui.ctx().clone();
@@ -520,6 +554,10 @@ impl MapState {
         if !self.fitted {
             self.fit(rect, markers);
             self.fitted = true;
+        }
+        if let Some(pts) = self.focus_pts.take() {
+            self.fit_world(rect, &pts);
+            self.zoom = self.zoom.min(8.0);
         }
 
         // ---- interaction
@@ -541,6 +579,8 @@ impl MapState {
         }
         if resp.double_clicked() {
             self.zoom_at(rect, resp.hover_pos(), 1.0);
+        } else if resp.clicked() {
+            self.selected_event = None;
         }
         self.center.y = self.center.y.clamp(0.0, 1.0);
         self.center.x = self.center.x.clamp(0.0, 1.0);
@@ -569,7 +609,9 @@ impl MapState {
                     layer,
                     rz,
                     epoch,
-                    Color32::from_white_alpha(215),
+                    Color32::from_white_alpha(
+                        (layers.radar_opacity.clamp(10, 100) as f32 * 2.55) as u8,
+                    ),
                     &mut wanted,
                 );
             }
@@ -600,6 +642,11 @@ impl MapState {
         }
         self.tiles.evict(epoch);
 
+        // ---- natural-event tracks and outlines (under the markers)
+        if layers.events {
+            self.event_paths(&p, rect, events);
+        }
+
         // ---- markers and controls live on an overlay layer above the map, so
         // their clicks are never taken by the map's drag handling.
         let mut action = None;
@@ -614,6 +661,11 @@ impl MapState {
             .show(&ctx, |ui| {
                 ui.set_clip_rect(rect);
                 let op = ui.painter().with_clip_rect(rect);
+                if layers.events {
+                    if let Some(a) = self.event_markers(ui, &op, rect, th, events, imperial) {
+                        action = Some(a);
+                    }
+                }
                 // Draw the current location last so it sits on top.
                 let mut order: Vec<usize> = (0..markers.len()).collect();
                 order.sort_by_key(|i| markers[*i].kind == MarkerKind::Current);
@@ -633,10 +685,14 @@ impl MapState {
                         action = Some(a);
                     }
                 }
-                self.controls(ui, rect, th, markers);
+                self.controls(ui, rect, th, markers, events, layers);
             });
         self.briefs = briefs;
-        let attribution = "© OpenStreetMap contributors · Radar: NOAA NWS (IEM), ECCC, DWD";
+        let attribution = if layers.events {
+            "© OpenStreetMap contributors · Radar: NOAA NWS (IEM), ECCC, DWD · Events: NASA EONET"
+        } else {
+            "© OpenStreetMap contributors · Radar: NOAA NWS (IEM), ECCC, DWD"
+        };
         let tw = draw::text_width(&p, attribution, 10.5, false);
         let ar = Rect::from_min_size(
             rect.right_bottom() - Vec2::new(tw + 12.0, 18.0),
@@ -737,8 +793,17 @@ impl MapState {
         }
     }
 
-    fn controls(&mut self, ui: &mut Ui, rect: Rect, th: &Theme, markers: &[Marker]) {
-        let panel = Rect::from_min_size(rect.min + Vec2::new(10.0, 10.0), Vec2::new(250.0, 36.0));
+    fn controls(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        th: &Theme,
+        markers: &[Marker],
+        events: &[&Event],
+        layers: &mut Layers,
+    ) {
+        let pw = 284.0;
+        let panel = Rect::from_min_size(rect.min + Vec2::new(10.0, 10.0), Vec2::new(pw, 36.0));
         let p = ui.painter().with_clip_rect(rect);
         draw::card(&p, panel, th, false);
         let y = panel.top() + 6.0;
@@ -754,26 +819,95 @@ impl MapState {
         if btn(ui, 28.0, "−", "map-zoom-out") {
             self.zoom_at(rect, None, -1.0);
         }
-        if btn(ui, 74.0, "Fit all", "map-fit") {
+        if btn(ui, 84.0, "Fit places", "map-fit") {
             self.fit(rect, markers);
         }
+        if btn(ui, 84.0, "Fit events", "map-fit-ev") {
+            let pts: Vec<Vec2> = events
+                .iter()
+                .filter_map(|e| e.latest())
+                .map(|f| to_world(f.lat, f.lon))
+                .collect();
+            if !layers.events {
+                layers.events = true;
+            }
+            self.fit_world(rect, &pts);
+        }
+
+        // Layers card
+        let tc = if th.style == Style::Broadcast {
+            th.text
+        } else {
+            Color32::BLACK
+        };
+        let lc = Rect::from_min_size(
+            Pos2::new(panel.left(), panel.bottom() + 6.0),
+            Vec2::new(pw, 56.0),
+        );
+        draw::card(&p, lc, th, false);
+        let ly = lc.top() + 6.0;
         draw::checkbox(
             ui,
-            Pos2::new(x + 6.0, y + 3.0),
+            Pos2::new(lc.left() + 8.0, ly),
             Id::new("map-radar"),
             "Radar",
             &mut self.radar,
             th,
         );
+        if self.radar {
+            let lr = text(
+                &p,
+                Pos2::new(lc.left() + 78.0, ly + 9.0),
+                Align2::LEFT_CENTER,
+                "Opacity",
+                11.5,
+                tc,
+                false,
+                th.shadow,
+            );
+            crate::glossary::zone(lr, "radar_opacity");
+            let sr = Rect::from_min_max(
+                Pos2::new(lr.right() + 4.0, ly - 1.0),
+                Pos2::new(lc.right() - 42.0, ly + 21.0),
+            );
+            let mut v = (layers.radar_opacity.clamp(10, 100) as f32 - 10.0) / 90.0;
+            if draw::slider(ui, sr, Id::new("map-radar-opacity"), &mut v, th) {
+                layers.radar_opacity = (10.0 + v * 90.0).round() as u32;
+            }
+            text(
+                &p,
+                Pos2::new(lc.right() - 8.0, ly + 9.0),
+                Align2::RIGHT_CENTER,
+                &format!("{}%", layers.radar_opacity),
+                11.5,
+                tc,
+                false,
+                th.shadow,
+            );
+        }
+        let ev_label = if layers.events {
+            format!("Natural events ({})", events.len())
+        } else {
+            "Natural events".to_string()
+        };
+        draw::checkbox(
+            ui,
+            Pos2::new(lc.left() + 8.0, ly + 24.0),
+            Id::new("map-events"),
+            &ev_label,
+            &mut layers.events,
+            th,
+        );
+        let panel = lc;
 
         if self.radar {
             // dBZ-style colour legend
             let lr = Rect::from_min_size(
                 Pos2::new(panel.left(), panel.bottom() + 6.0),
-                Vec2::new(250.0, 30.0),
+                Vec2::new(pw, 30.0),
             );
             draw::card(&p, lr, th, false);
-            let bar = Rect::from_min_size(lr.min + Vec2::new(46.0, 9.0), Vec2::new(150.0, 10.0));
+            let bar = Rect::from_min_size(lr.min + Vec2::new(46.0, 9.0), Vec2::new(180.0, 10.0));
             draw::hgrad(
                 &p,
                 bar,
@@ -828,6 +962,236 @@ impl MapState {
                 Some(rgba(0xFFFFFF, 220)),
             );
         }
+    }
+}
+
+impl MapState {
+    /// Screen positions for a list of (lat, lon), split where a path crosses
+    /// the antimeridian so it is not drawn across the whole map.
+    fn screen_runs(&self, rect: Rect, pts: impl Iterator<Item = (f64, f64)>) -> Vec<Vec<Pos2>> {
+        let mut runs: Vec<Vec<Pos2>> = vec![Vec::new()];
+        let mut last_lon: Option<f64> = None;
+        for (lat, lon) in pts {
+            if let Some(l) = last_lon {
+                if (lon - l).abs() > 180.0 {
+                    runs.push(Vec::new());
+                }
+            }
+            last_lon = Some(lon);
+            if let Some(r) = runs.last_mut() {
+                r.push(self.to_screen(rect, to_world(lat, lon)));
+            }
+        }
+        runs.retain(|r| !r.is_empty());
+        runs
+    }
+
+    fn event_paths(&self, p: &egui::Painter, rect: Rect, events: &[&Event]) {
+        let view = rect.expand(40.0);
+        for e in events {
+            let col = crate::icons::event_color(&e.category);
+            let sel = self.selected_event.as_deref() == Some(e.id.as_str());
+            if e.outline.len() >= 3 {
+                for run in self.screen_runs(rect, e.outline.iter().copied()) {
+                    if run.len() < 3 || !run.iter().any(|q| view.contains(*q)) {
+                        continue;
+                    }
+                    let (w, a): (f32, u8) = if sel { (2.5, 230) } else { (1.5, 170) };
+                    p.add(egui::Shape::closed_line(
+                        run,
+                        Stroke::new(
+                            w,
+                            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a),
+                        ),
+                    ));
+                }
+            }
+            if e.fixes.len() > 1 {
+                for run in self.screen_runs(rect, e.fixes.iter().map(|f| (f.lat, f.lon))) {
+                    if !run.iter().any(|q| view.contains(*q)) {
+                        continue;
+                    }
+                    // Storm tracks are the main story; other paths (drifting
+                    // icebergs) are drawn lighter so they do not dominate.
+                    let storm = e.category == "severeStorms";
+                    let w: f32 = match (sel, storm) {
+                        (true, _) => 3.0,
+                        (false, true) => 2.0,
+                        (false, false) => 1.2,
+                    };
+                    let col = if storm || sel {
+                        col
+                    } else {
+                        Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 140)
+                    };
+                    if run.len() > 1 {
+                        if storm || sel {
+                            p.add(egui::Shape::line(
+                                run.clone(),
+                                Stroke::new(w + 2.0, rgba(0xFFFFFF, 150)),
+                            ));
+                        }
+                        p.add(egui::Shape::line(run.clone(), Stroke::new(w, col)));
+                    }
+                    if (self.zoom >= 4.0 && storm) || sel {
+                        for q in &run {
+                            p.circle_filled(*q, w + 0.5, col);
+                            p.circle_stroke(*q, w + 0.5, Stroke::new(1.0_f32, Color32::WHITE));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn event_markers(
+        &mut self,
+        ui: &mut Ui,
+        p: &egui::Painter,
+        rect: Rect,
+        th: &Theme,
+        events: &[&Event],
+        imperial: bool,
+    ) -> Option<Action> {
+        let size = if self.zoom < 4.0 {
+            14.0
+        } else if self.zoom < 6.0 {
+            18.0
+        } else {
+            22.0
+        };
+        let mut action = None;
+        let mut picked: Option<String> = None;
+        let mut sel_pos = None;
+        // Ongoing events on top of ended ones.
+        let mut order: Vec<&&Event> = events.iter().collect();
+        order.sort_by_key(|e| e.is_open());
+        for e in order {
+            let Some(f) = e.latest() else { continue };
+            let at = self.to_screen(rect, to_world(f.lat, f.lon));
+            if !rect.expand(size).contains(at) {
+                continue;
+            }
+            let sel = self.selected_event.as_deref() == Some(e.id.as_str());
+            if sel {
+                sel_pos = Some(at);
+                continue;
+            }
+            let resp = ui.interact(
+                Rect::from_center_size(at, Vec2::splat(size)),
+                Id::new(("map-ev", e.id.as_str())),
+                Sense::click(),
+            );
+            if !e.is_open() {
+                p.circle_filled(at, size / 2.0 + 1.0, rgba(0xFFFFFF, 120));
+            }
+            crate::icons::event_icon(
+                p,
+                at,
+                if resp.hovered() { size + 4.0 } else { size },
+                &e.category,
+            );
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                let tip = e.title.clone();
+                resp.clone().on_hover_text(tip);
+            }
+            if resp.clicked() {
+                picked = Some(e.id.clone());
+            }
+        }
+        // Selected event last: bigger, with a ring and an info card.
+        if let (Some(at), Some(e)) = (
+            sel_pos,
+            self.selected_event
+                .as_deref()
+                .and_then(|id| events.iter().find(|e| e.id == id)),
+        ) {
+            let s = size + 10.0;
+            p.circle_filled(at, s / 2.0 + 4.0, rgba(0xFFFFFF, 200));
+            p.circle_stroke(at, s / 2.0 + 4.0, Stroke::new(2.0_f32, th.hot));
+            crate::icons::event_icon(p, at, s, &e.category);
+            let tc = if th.style == Style::Broadcast {
+                th.text
+            } else {
+                Color32::BLACK
+            };
+            let dc = if th.style == Style::Broadcast {
+                th.dim
+            } else {
+                hex(0x555555)
+            };
+            let mut sub = vec![
+                e.category_name().to_string(),
+                crate::events::day(e.updated()),
+            ];
+            if let Some(sz) = crate::events::size_text(e, imperial) {
+                sub.push(sz);
+            }
+            if !e.is_open() {
+                sub.push("ended".into());
+            }
+            let sub = sub.join(" · ");
+            let w = (draw::text_width(p, &e.title, 12.5, true)
+                .max(draw::text_width(p, &sub, 11.5, false))
+                + 24.0)
+                .clamp(180.0, 320.0);
+            let mut card =
+                Rect::from_min_size(at + Vec2::new(-w / 2.0, s / 2.0 + 10.0), Vec2::new(w, 76.0));
+            if card.bottom() > rect.bottom() - 22.0 {
+                card = card.translate(Vec2::new(0.0, -(card.height() + s + 20.0)));
+            }
+            let dx = (rect.left() + 4.0 - card.left()).max(0.0)
+                + (rect.right() - 4.0 - card.right()).min(0.0);
+            card = card.translate(Vec2::new(dx, 0.0));
+            draw::card(p, card, th, false);
+            text(
+                p,
+                card.min + Vec2::new(10.0, 16.0),
+                Align2::LEFT_CENTER,
+                &draw::fit(p, &e.title, 12.5, true, w - 20.0),
+                12.5,
+                tc,
+                true,
+                th.shadow,
+            );
+            text(
+                p,
+                card.min + Vec2::new(10.0, 34.0),
+                Align2::LEFT_CENTER,
+                &draw::fit(p, &sub, 11.5, false, w - 20.0),
+                11.5,
+                dc,
+                false,
+                th.shadow,
+            );
+            let br = Rect::from_min_size(
+                Pos2::new(card.left() + 10.0, card.bottom() - 30.0),
+                Vec2::new(92.0, 22.0),
+            );
+            if draw::button(
+                ui,
+                br,
+                Id::new("map-ev-details"),
+                "Details…",
+                th,
+                Btn::Normal,
+            )
+            .clicked()
+            {
+                action = Some(Action::EventDetails(e.id.clone()));
+            }
+            let cr = br.translate(Vec2::new(100.0, 0.0));
+            if draw::button(ui, cr, Id::new("map-ev-close"), "Close", th, Btn::Normal).clicked() {
+                picked = Some(String::new());
+            }
+            // Keep clicks on the card from reaching the map.
+            ui.interact(card, Id::new("map-ev-card"), Sense::click());
+        }
+        if let Some(id) = picked {
+            self.selected_event = (!id.is_empty()).then_some(id);
+        }
+        action
     }
 }
 

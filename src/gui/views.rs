@@ -38,6 +38,7 @@ pub enum Tab {
     Daily,
     Air,
     Alerts,
+    Events,
 }
 
 // ------------------------------------------------------------- formatting

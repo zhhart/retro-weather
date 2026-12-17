@@ -50,8 +50,8 @@ programs rather than a Windows window: a navy sidebar with the clock, connection
 navigation buttons (the selected one turns gold), a header with the location drop-down and text
 links, large current conditions with a wind compass, a "Choose your forecast" strip that pages
 through 3-day or 3-hour columns, a gold feature box (Right Now / Sun & Moon / Air Quality with
-Back and Next) and a Weather Alerts box. It shows the same data and settings as the other themes;
-nothing was added and there are no ads. Pick it from the Theme link in its header or with
+Back and Next) and a Weather Alerts box. It shows the same data and settings as the other themes
+(including a Natural Events button in the sidebar), with no ads. Pick it from the Theme link in its header or with
 `--theme cast-desktop`.
 
 ![Weather Desktop 2007 theme](screenshots/desktop-2007-overview.png)
@@ -95,13 +95,32 @@ moon phase, wind arrows and the air-quality gauges are drawn by one of four rend
   guideline levels, and pollen
 - Alerts: full NWS alert text, instructions, and affected areas (US only)
 - Map: an interactive map (drag to pan, scroll wheel/trackpad pinch or +/- to zoom, double-click to
-  zoom in, "Fit all") with a weather marker for your home, every favorite and the current place;
+  zoom in, "Fit places") with a weather marker for your home, every favorite and the current place;
   click a marker to switch to it. A radar overlay shows the latest precipitation from open
   government radar networks: NOAA NEXRAD (US), Environment and Climate Change Canada, and
   Deutscher Wetterdienst (Germany). Other regions have no open radar feed, so only markers show
   there. Base map tiles are cached on disk for a week; radar refreshes every 5 minutes.
 
 ![Map with radar](screenshots/map-xp-blue.png)
+
+  The **radar opacity slider** next to the Radar checkbox fades the radar (10-100%, remembered
+  between sessions) so city names, roads and borders stay readable underneath.
+
+  ![Radar at 21% opacity](screenshots/map-radar-opacity.png)
+
+- Natural Events: wildfires, tropical storms, volcanoes, floods, icebergs, dust storms and other
+  events worldwide from [NASA EONET](https://eonet.gsfc.nasa.gov/) (ongoing events from the last
+  90 days plus events that ended in the last 30). Filter by category, search, show only events
+  within 100-1,000 mi (160-1,600 km) of the place you are viewing, and sort by newest, nearest or
+  type. Selecting an event shows its start and latest dates, size (burned area, storm winds,
+  earthquake magnitude, iceberg area, converted to your units), distance and direction, and
+  links to the reporting agencies; "Show on map" jumps to it. The Overview shows a small card
+  when ongoing events are within your "near" distance, and the broadcast ticker mentions them.
+- Map events layer: category icons for every event, full storm tracks with the latest position
+  highlighted, and flood outlines. Click an icon for a summary card; "Fit events" frames them all.
+
+![Natural Events tab](screenshots/natural-events-xp-blue.png)
+![Storm track on the map](screenshots/map-events-storm.png)
 
 **Locations:** search by city, ZIP/postal code or coordinates. Click the star to save a place as a
 favorite; the Places menu switches between your home location and favorites, and can set the
@@ -115,6 +134,8 @@ next update is due. F5 or the refresh button updates immediately.
 - Rain or snow likely to start within 1-3 hours, at a chance you choose (40/60/80%)
 - Freezing temperatures in the next 12 hours
 - Very high UV index (8+) today (off by default)
+- New natural events (NASA EONET) within 50, 100 or 250 mi of your home or a favorite (off by
+  default; Settings > Natural Events)
 
 They can appear as pop-ups inside the window (styled per theme: XP-style pop-up, Windows 95 dialog,
 or a TV "Weather Alert" lower third), as system notifications, or both. System notifications use
@@ -132,7 +153,9 @@ freezing rain, watches vs warnings, and so on) for a plain-language explanation.
 explanation have a dotted underline. Turn this off in Settings.
 
 **Settings** dialog (toolbar): units, clock format, auto refresh, theme, tooltips, start-up location,
-favorites, notification rules and delivery, and sounds. Everything is saved to the config file
+favorites, notification rules and delivery, sounds, and natural events (categories, "near"
+distance, notifications, refresh interval: every 15, 30 (default), 60 or 120 minutes, separate
+from the forecast refresh; the last feed is cached on disk so the tab opens instantly). Everything is saved to the config file
 shared with the CLI.
 
 ```bash
@@ -158,6 +181,7 @@ More screenshots are in [`screenshots/`](screenshots).
 | Radar (US) | NOAA NEXRAD composite via [Iowa Environmental Mesonet](https://mesonet.agron.iastate.edu/ogc/) | Public-domain NOAA data. |
 | Radar (Canada) | [ECCC GeoMet](https://eccc-msc.github.io/open-data/msc-geomet/readme_en/) | Open Government Licence - Canada. |
 | Radar (Germany) | [DWD GeoServer](https://maps.dwd.de) | Deutscher Wetterdienst open data. |
+| Natural events | [NASA EONET](https://eonet.gsfc.nasa.gov/docs/v3) (Earth Observatory Natural Event Tracker) v3 API | Public NASA service aggregating reports from InciWeb/IRWIN, the Joint Typhoon Warning Center, the Smithsonian Global Volcanism Program, GDACS, the US National Ice Center and others. |
 
 ## Terminal app features
 
@@ -170,6 +194,7 @@ More screenshots are in [`screenshots/`](screenshots).
   totals, snowfall, wind, UV; `--full` adds feels-like range, sun times, gusts, precipitation hours
 - Air quality: US AQI and European AQI with categories and 24 h peak, PM2.5, PM10, O3, NO2, SO2, CO, pollen
 - Active NWS weather alerts with severity, expiry, full text, instructions and affected areas
+- Natural events worldwide from NASA EONET (`weather events`), optionally near a place
 - Location by city ("Paris", "Austin, TX", "Paris, France"), postal code, or coordinates;
   `--search` to disambiguate; saved default location
 - Metric / imperial (auto-detected from country), 12 h / 24 h clock
@@ -244,6 +269,9 @@ weather -f                      # everything
 weather -c 94103                # one line
 weather -s Springfield          # list matching places
 weather 40.71,-74.01 --json     # raw JSON
+weather events                  # newest natural events worldwide (NASA EONET)
+weather events --near "Austin, TX" --radius 600   # events within 600 km/mi, nearest first
+weather events --category wildfires --limit 10
 ```
 
 Run `weather --help` for all options.

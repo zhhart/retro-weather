@@ -122,6 +122,7 @@ enum PixelKey {
     Error,
     Warning,
     Moon(u16),
+    Event(u8),
 }
 
 thread_local! {
@@ -1971,6 +1972,320 @@ pub fn gauge(
                 Stroke::NONE,
             ));
             glossy_disc(p, c, r * 0.1, hex(0x333333), hex(0xBBBBBB));
+        }
+    }
+}
+
+// ======================================================= natural-event icons
+
+/// One stroke of a category glyph, in unit space (badge radius 0.5).
+enum Glyph {
+    /// Filled polygon, star-shaped around the given centre.
+    Poly(Vec<Vec2>, Vec2),
+    /// Polyline with a width.
+    Line(Vec<Vec2>, f32),
+    Disc(Vec2, f32),
+}
+
+/// Badge colour for an EONET category (also used for map tracks).
+pub fn event_color(category: &str) -> Color32 {
+    hex(match category {
+        "wildfires" => 0xE4572E,
+        "severeStorms" => 0x5163C9,
+        "volcanoes" => 0xA8322A,
+        "floods" => 0x1E7FD8,
+        "earthquakes" => 0x8A6A52,
+        "seaLakeIce" => 0x3BA9DA,
+        "drought" => 0xC9971A,
+        "dustHaze" => 0xA88A55,
+        "landslides" => 0x795548,
+        "snow" => 0x8399A6,
+        "tempExtremes" => 0xE0661A,
+        "waterColor" => 0x0E8C7E,
+        _ => 0x5E7380,
+    })
+}
+
+fn event_index(category: &str) -> u8 {
+    weather::eonet::CATEGORIES
+        .iter()
+        .position(|(id, _)| *id == category)
+        .unwrap_or(12) as u8
+}
+
+fn glyph_for(i: u8) -> Vec<Glyph> {
+    let v = Vec2::new;
+    let wave = |y: f32, x0: f32, x1: f32| -> Vec<Vec2> {
+        (0..=12)
+            .map(|k| {
+                let t = k as f32 / 12.0;
+                v(x0 + (x1 - x0) * t, y + (t * TAU * 1.5).sin() * 0.04)
+            })
+            .collect()
+    };
+    match weather::eonet::CATEGORIES
+        .get(i as usize)
+        .map(|c| c.0)
+        .unwrap_or("")
+    {
+        "wildfires" => vec![Glyph::Poly(
+            vec![
+                v(0.0, -0.34),
+                v(0.11, -0.14),
+                v(0.19, -0.2),
+                v(0.23, 0.04),
+                v(0.18, 0.2),
+                v(0.08, 0.28),
+                v(-0.08, 0.28),
+                v(-0.18, 0.2),
+                v(-0.23, 0.04),
+                v(-0.15, -0.1),
+                v(-0.06, -0.02),
+            ],
+            v(0.0, 0.12),
+        )],
+        "severeStorms" => {
+            let pts = (0..=24)
+                .map(|k| {
+                    let t = k as f32 / 24.0;
+                    let a = t * PI * 2.6;
+                    Vec2::angled(a) * (0.05 + 0.25 * t)
+                })
+                .collect();
+            vec![Glyph::Line(pts, 0.09), Glyph::Disc(Vec2::ZERO, 0.08)]
+        }
+        "volcanoes" => vec![
+            Glyph::Poly(
+                vec![v(-0.34, 0.28), v(-0.1, -0.06), v(0.1, -0.06), v(0.34, 0.28)],
+                v(0.0, 0.14),
+            ),
+            Glyph::Disc(v(-0.02, -0.17), 0.065),
+            Glyph::Disc(v(0.08, -0.27), 0.075),
+            Glyph::Disc(v(-0.09, -0.31), 0.06),
+        ],
+        "floods" => vec![
+            Glyph::Line(wave(-0.16, -0.3, 0.3), 0.08),
+            Glyph::Line(wave(0.02, -0.3, 0.3), 0.08),
+            Glyph::Line(wave(0.2, -0.3, 0.3), 0.08),
+        ],
+        "earthquakes" => vec![Glyph::Line(
+            vec![
+                v(-0.36, 0.02),
+                v(-0.2, 0.02),
+                v(-0.13, -0.2),
+                v(-0.03, 0.26),
+                v(0.06, -0.3),
+                v(0.14, 0.18),
+                v(0.2, 0.02),
+                v(0.36, 0.02),
+            ],
+            0.08,
+        )],
+        "seaLakeIce" => vec![
+            Glyph::Poly(
+                vec![
+                    v(-0.26, 0.08),
+                    v(-0.1, -0.28),
+                    v(0.03, -0.12),
+                    v(0.13, -0.24),
+                    v(0.28, 0.08),
+                ],
+                v(0.0, 0.0),
+            ),
+            Glyph::Line(vec![v(-0.34, 0.17), v(0.34, 0.17)], 0.07),
+            Glyph::Line(vec![v(-0.18, 0.29), v(0.18, 0.29)], 0.07),
+        ],
+        "drought" => {
+            let c = v(0.0, -0.02);
+            let mut g = vec![Glyph::Disc(c, 0.14)];
+            for k in 0..8 {
+                let d = Vec2::angled(k as f32 * PI / 4.0);
+                g.push(Glyph::Line(vec![c + d * 0.21, c + d * 0.31], 0.07));
+            }
+            g
+        }
+        "dustHaze" => vec![
+            Glyph::Line(vec![v(-0.3, -0.17), v(0.16, -0.17)], 0.08),
+            Glyph::Line(vec![v(-0.16, 0.0), v(0.3, 0.0)], 0.08),
+            Glyph::Line(vec![v(-0.3, 0.17), v(0.1, 0.17)], 0.08),
+            Glyph::Disc(v(0.27, -0.17), 0.045),
+            Glyph::Disc(v(0.22, 0.17), 0.045),
+        ],
+        "landslides" => vec![
+            Glyph::Poly(
+                vec![v(-0.32, 0.28), v(-0.32, -0.24), v(0.32, 0.28)],
+                v(-0.2, 0.18),
+            ),
+            Glyph::Disc(v(0.11, -0.04), 0.075),
+            Glyph::Disc(v(0.25, 0.09), 0.06),
+        ],
+        "snow" => {
+            let mut g = Vec::new();
+            for k in 0..3 {
+                let d = Vec2::angled(k as f32 * PI / 3.0 + PI / 2.0) * 0.32;
+                g.push(Glyph::Line(vec![-d, d], 0.08));
+            }
+            g
+        }
+        "tempExtremes" => vec![
+            Glyph::Line(vec![v(0.0, -0.3), v(0.0, 0.1)], 0.13),
+            Glyph::Disc(v(0.0, 0.18), 0.13),
+        ],
+        "waterColor" => {
+            let c = v(0.0, 0.08);
+            let mut pts = vec![v(0.0, -0.33)];
+            for k in 0..=12 {
+                let a = -PI / 6.0 + k as f32 / 12.0 * (PI + PI / 3.0);
+                pts.push(c + Vec2::angled(a) * 0.21);
+            }
+            vec![Glyph::Poly(pts, c)]
+        }
+        _ => vec![
+            Glyph::Poly(
+                vec![v(-0.32, 0.28), v(-0.32, 0.0), v(0.32, 0.0), v(0.32, 0.28)],
+                v(0.0, 0.14),
+            ),
+            Glyph::Poly(
+                vec![v(-0.32, 0.01), v(-0.32, -0.14), v(-0.1, 0.01)],
+                v(-0.25, -0.03),
+            ),
+            Glyph::Poly(
+                vec![v(-0.1, 0.01), v(-0.1, -0.14), v(0.12, 0.01)],
+                v(-0.03, -0.03),
+            ),
+            Glyph::Poly(
+                vec![v(0.16, 0.01), v(0.16, -0.32), v(0.27, -0.32), v(0.27, 0.01)],
+                v(0.215, -0.15),
+            ),
+        ],
+    }
+}
+
+fn glyphs(i: u8) -> &'static [Glyph] {
+    static ALL: std::sync::OnceLock<Vec<Vec<Glyph>>> = std::sync::OnceLock::new();
+    let all = ALL.get_or_init(|| (0..13).map(glyph_for).collect());
+    &all[(i as usize).min(12)]
+}
+
+fn pixel_event(i: u8) -> Canvas {
+    let pl = pal();
+    let (bg, fg) = match weather::eonet::CATEGORIES.get(i as usize).map(|c| c.0) {
+        Some("wildfires") => (pl.red, pl.yellow),
+        Some("severeStorms") => (pl.navy, pl.white),
+        Some("volcanoes") => (pl.maroon, pl.yellow),
+        Some("floods") => (pl.blue, pl.white),
+        Some("earthquakes") => (pl.olive, pl.white),
+        Some("seaLakeIce") => (pl.aqua, pl.navy),
+        Some("drought") => (pl.yellow, pl.maroon),
+        Some("dustHaze") => (pl.olive, pl.yellow),
+        Some("landslides") => (pl.maroon, pl.white),
+        Some("snow") => (pl.silver, pl.navy),
+        Some("tempExtremes") => (pl.red, pl.white),
+        Some("waterColor") => (pl.teal, pl.aqua),
+        _ => (pl.gray, pl.white),
+    };
+    let mut cv = Canvas::new(16);
+    cv.disc(Vec2::ZERO, 0.44, bg, true);
+    let k = 0.9;
+    for g in glyphs(i) {
+        match g {
+            Glyph::Poly(pts, _) => {
+                let pts: Vec<Vec2> = pts.iter().map(|p| *p * k).collect();
+                cv.poly(&pts, fg, false);
+            }
+            Glyph::Line(pts, w) => {
+                for s in pts.windows(2) {
+                    cv.line(s[0] * k, s[1] * k, w.max(0.1), fg, false);
+                }
+            }
+            Glyph::Disc(c, r) => cv.disc(*c * k, r.max(0.06), fg, false),
+        }
+    }
+    cv.outline();
+    cv
+}
+
+fn paint_glyph(p: &Painter, c: Pos2, s: f32, i: u8, col: Color32) {
+    for g in glyphs(i) {
+        match g {
+            Glyph::Poly(pts, centre) => {
+                let pts: Vec<Pos2> = pts.iter().map(|q| c + *q * s).collect();
+                fan_fill(p, c + *centre * s, &pts, col, col);
+            }
+            Glyph::Line(pts, w) => {
+                let w = (w * s).max(1.2);
+                let pts: Vec<Pos2> = pts.iter().map(|q| c + *q * s).collect();
+                if let (Some(a), Some(b)) = (pts.first(), pts.last()) {
+                    p.circle_filled(*a, w / 2.0, col);
+                    p.circle_filled(*b, w / 2.0, col);
+                }
+                p.add(Shape::line(pts, st(w, col)));
+            }
+            Glyph::Disc(q, r) => {
+                p.circle_filled(c + *q * s, r * s, col);
+            }
+        }
+    }
+}
+
+/// Round category badge for a natural event, drawn in the current icon style.
+/// `s` is the badge diameter in points.
+pub fn event_icon(p: &Painter, c: Pos2, s: f32, category: &str) {
+    let i = event_index(category);
+    let sty = style();
+    if sty == Style::Classic && !flat() {
+        let px = (s / 16.0).round().max(1.0) * 16.0;
+        pixel_cached(
+            PixelKey::Event(i),
+            p,
+            Rect::from_center_size(c, Vec2::splat(px)),
+            || pixel_event(i),
+        );
+        return;
+    }
+    let col = event_color(category);
+    let r = s / 2.0;
+    if flat() {
+        p.circle_filled(c, r, col);
+        paint_glyph(p, c, s, i, Color32::WHITE);
+        return;
+    }
+    match sty {
+        Style::Broadcast => {
+            let ink_w = (s * 0.08).max(1.5);
+            p.circle_filled(c, r - ink_w / 2.0, col);
+            paint_glyph(p, c, s * 0.92, i, Color32::WHITE);
+            p.circle_stroke(c, r - ink_w / 2.0, st(ink_w, INK));
+        }
+        Style::Aero => {
+            glow(p, c, r * 0.8, r * 1.35, col, 80);
+            p.circle_filled(c + Vec2::new(0.6, 1.2), r, rgba(0x000000, 50));
+            glossy_disc(
+                p,
+                c,
+                r,
+                mix(col, Color32::BLACK, 0.3),
+                mix(col, Color32::WHITE, 0.2),
+            );
+            p.add(Shape::ellipse_filled(
+                c - Vec2::new(0.0, r * 0.5),
+                Vec2::new(r * 0.62, r * 0.32),
+                rgba(0xFFFFFF, 45),
+            ));
+            paint_glyph(p, c, s * 0.9, i, Color32::WHITE);
+            p.circle_stroke(c, r, st(1.0, mix(col, Color32::BLACK, 0.45)));
+        }
+        _ => {
+            glossy_disc(
+                p,
+                c,
+                r,
+                mix(col, Color32::BLACK, 0.3),
+                mix(col, Color32::WHITE, 0.35),
+            );
+            paint_glyph(p, c + Vec2::new(0.6, 0.8), s * 0.9, i, rgba(0x000000, 60));
+            paint_glyph(p, c, s * 0.9, i, Color32::WHITE);
+            p.circle_stroke(c, r, st(1.0, mix(col, Color32::BLACK, 0.5)));
         }
     }
 }

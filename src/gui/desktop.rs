@@ -9,7 +9,7 @@
 use crate::draw::{self, text, Btn, Caption, Icon};
 use crate::theme::{hex, mix, rgba, Theme};
 use crate::views::{self, Tab};
-use crate::{balloon, glossary, map, places_menu, theme_menu, welcome, App, Target};
+use crate::{balloon, glossary, places_menu, theme_menu, welcome, App, Target};
 use eframe::egui::{
     self, Align2, Color32, Id, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
     ViewportCommand,
@@ -332,17 +332,20 @@ fn sidebar_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, side: Rect, th: &Th
         (Tab::Map, "RADAR & MAPS".to_string()),
         (Tab::Air, "AIR QUALITY".to_string()),
         (Tab::Alerts, alerts),
+        (Tab::Events, "NATURAL EVENTS".to_string()),
     ];
     let mut y = panel.bottom() + 22.0;
+    // Fit all buttons above the footer on short windows.
+    let step = ((side.bottom() - 60.0 - y) / items.len() as f32).clamp(36.0, 46.0);
     for (tab, label) in items {
         let rr = Rect::from_min_size(
             Pos2::new(side.left() + 18.0, y),
-            Vec2::new(SIDEBAR_W - 30.0, 36.0),
+            Vec2::new(SIDEBAR_W - 30.0, (step - 10.0).max(30.0)),
         );
         if nav_button(ui, p, rr, &label, app.tab == tab) {
             app.tab = tab;
         }
-        y += 46.0;
+        y += step;
     }
 
     // Footer: update status / notices and data credit.
@@ -373,8 +376,8 @@ fn sidebar_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, side: Rect, th: &Th
         p,
         Pos2::new(side.left() + 18.0, foot),
         Align2::LEFT_CENTER,
-        "Data: Open-Meteo · CAMS · NOAA/NWS",
-        10.5,
+        "Data: Open-Meteo · CAMS · NWS · NASA",
+        10.0,
         hex(0xB9CCF0),
         false,
         None,
@@ -716,6 +719,24 @@ fn glossary_zone_hint(_r: Rect) {}
 
 fn main_ui(app: &mut App, ui: &mut Ui, main: Rect, th: &Theme, now: f64) {
     let clock12 = app.clock12();
+    if matches!(app.tab, Tab::Events | Tab::Map) {
+        let events = app.tab == Tab::Events;
+        let body = blue_panel(
+            ui.painter(),
+            main,
+            if events {
+                "Natural Events"
+            } else {
+                "Radar & Maps"
+            },
+        );
+        if events {
+            crate::events_tab(app, ui, body.shrink(10.0), th, now);
+        } else {
+            crate::map_tab(app, ui, body.shrink(1.0), th);
+        }
+        return;
+    }
     let Some(d) = app.data.as_ref() else {
         let p = ui.painter_at(main);
         if app.loading_since.is_some() {
@@ -752,18 +773,7 @@ fn main_ui(app: &mut App, ui: &mut Ui, main: Rect, th: &Theme, now: f64) {
         Tab::Hourly => views::hourly(ui, body.shrink(10.0), th, d, clock12),
         Tab::Daily => views::daily(ui, body.shrink(10.0), th, d, clock12),
         Tab::Air => views::air(ui, body.shrink(10.0), th, d),
-        Tab::Alerts => views::alerts(ui, body.shrink(10.0), th, d, clock12),
-        _ => {
-            let markers = app.map_markers();
-            let client = app.client.clone();
-            let imperial = d.imperial;
-            if let Some(map::Action::Go(f)) =
-                app.map
-                    .show(ui, body.shrink(1.0), th, &client, &markers, imperial)
-            {
-                app.go_to(&ui.ctx().clone(), &f);
-            }
-        }
+        _ => views::alerts(ui, body.shrink(10.0), th, d, clock12),
     }
 }
 

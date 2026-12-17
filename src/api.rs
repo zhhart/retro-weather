@@ -84,7 +84,7 @@ impl Client {
         }
     }
 
-    fn get_text(
+    pub(crate) fn get_text(
         &self,
         url: &str,
         query: &[(&str, String)],

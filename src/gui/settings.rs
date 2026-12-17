@@ -65,6 +65,19 @@ pub struct Settings {
     pub alert_path: String,
     pub info_custom: bool,
     pub info_path: String,
+    /// EONET categories the user has hidden (all shown by default).
+    pub events_hidden: Vec<String>,
+    /// Natural Events tab: only show events near the current location.
+    pub events_near: bool,
+    pub events_radius_km: u32,
+    pub events_notify: bool,
+    pub events_notify_km: u32,
+    /// Minutes between natural-event refreshes.
+    pub events_refresh_mins: u32,
+    /// Map layers.
+    pub map_events: bool,
+    /// Radar overlay opacity, 10..=100 percent.
+    pub radar_opacity: u32,
 }
 
 impl Default for Settings {
@@ -88,6 +101,14 @@ impl Default for Settings {
             alert_path: String::new(),
             info_custom: false,
             info_path: String::new(),
+            events_hidden: Vec::new(),
+            events_near: false,
+            events_radius_km: 800,
+            events_notify: false,
+            events_notify_km: 160,
+            events_refresh_mins: 30,
+            map_events: true,
+            radar_opacity: 84,
         }
     }
 }
@@ -120,6 +141,22 @@ impl Settings {
             alert_path: get("alert_path").unwrap_or("").to_string(),
             info_custom: flag("info_custom", false),
             info_path: get("info_path").unwrap_or("").to_string(),
+            events_hidden: get("events_hidden")
+                .map(|v| {
+                    v.split(',')
+                        .map(str::trim)
+                        .filter(|c| !c.is_empty())
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            events_near: flag("events_near", d.events_near),
+            events_radius_km: num("events_radius_km", d.events_radius_km).max(50),
+            events_notify: flag("events_notify", d.events_notify),
+            events_notify_km: num("events_notify_km", d.events_notify_km).max(10),
+            events_refresh_mins: num("events_refresh_mins", d.events_refresh_mins).max(5),
+            map_events: flag("map_events", d.map_events),
+            radar_opacity: num("radar_opacity", d.radar_opacity).clamp(10, 100),
         }
     }
 
@@ -153,6 +190,25 @@ impl Settings {
         put("alert_path", self.alert_path.clone());
         put("info_custom", self.info_custom.to_string());
         put("info_path", self.info_path.clone());
+        put("events_hidden", self.events_hidden.join(","));
+        put("events_near", self.events_near.to_string());
+        put("events_radius_km", self.events_radius_km.to_string());
+        put("events_notify", self.events_notify.to_string());
+        put("events_notify_km", self.events_notify_km.to_string());
+        put("events_refresh_mins", self.events_refresh_mins.to_string());
+        put("map_events", self.map_events.to_string());
+        put("radar_opacity", self.radar_opacity.to_string());
+    }
+
+    pub fn event_shown(&self, category: &str) -> bool {
+        !self.events_hidden.iter().any(|c| c == category)
+    }
+
+    pub fn set_event_shown(&mut self, category: &str, on: bool) {
+        self.events_hidden.retain(|c| c != category);
+        if !on {
+            self.events_hidden.push(category.to_string());
+        }
     }
 }
 
@@ -244,7 +300,13 @@ impl Dialog {
                 let tc = fg(th);
 
                 // Tabs
-                let names = ["General", "Locations", "Notifications", "Sounds"];
+                let names = [
+                    "General",
+                    "Locations",
+                    "Notifications",
+                    "Sounds",
+                    "Natural Events",
+                ];
                 let tab_y = client.top() + 10.0;
                 let page = Rect::from_min_max(
                     Pos2::new(client.left() + 10.0, tab_y + 23.0),
@@ -296,7 +358,8 @@ impl Dialog {
                     0 => self.general(ui, inner, th, themes),
                     1 => self.locations(ui, inner, th, current, &mut actions),
                     2 => self.notifications(ui, inner, th, &mut actions),
-                    _ => self.sounds(ui, inner, th, &mut actions),
+                    3 => self.sounds(ui, inner, th, &mut actions),
+                    _ => self.natural_events(ui, inner, th),
                 }
 
                 // Bottom buttons
@@ -884,6 +947,159 @@ impl Dialog {
         .clicked()
         {
             actions.push(Action::TestNotification);
+        }
+    }
+
+    fn natural_events(&mut self, ui: &mut Ui, r: Rect, th: &Theme) {
+        let p = ui.painter().clone();
+        let d = &mut self.draft;
+        let dim = mix(fg(th), th.face, 0.35);
+        let cats = &weather::eonet::CATEGORIES;
+        let rows = cats.len().div_ceil(3);
+        let g1 = group(
+            &p,
+            Rect::from_min_size(r.min, Vec2::new(r.width(), 34.0 + rows as f32 * 21.0)),
+            "Show these kinds of events (list, map and notifications)",
+            th,
+        );
+        let col_w = g1.width() / 3.0;
+        for (i, (id, name)) in cats.iter().enumerate() {
+            let pos = g1.min + Vec2::new((i / rows) as f32 * col_w, (i % rows) as f32 * 21.0);
+            let mut on = d.event_shown(id);
+            if draw::checkbox(ui, pos, Id::new(("set-ev-cat", *id)), "", &mut on, th) {
+                d.set_event_shown(id, on);
+            }
+            crate::icons::event_icon(&p, pos + Vec2::new(28.0, 9.0), 16.0, id);
+            let lr = text(
+                &p,
+                pos + Vec2::new(40.0, 9.0),
+                Align2::LEFT_CENTER,
+                name,
+                12.0,
+                fg(th),
+                false,
+                th.shadow,
+            );
+            crate::glossary::zone(lr, crate::events::glossary_key(id));
+        }
+
+        let g2 = group(
+            &p,
+            Rect::from_min_size(
+                Pos2::new(r.left(), g1.bottom() + 20.0),
+                Vec2::new(r.width(), 52.0),
+            ),
+            "\"Near\" means within (Natural Events filter and Overview card)",
+            th,
+        );
+        let mut x = g2.left();
+        for (i, (km, label)) in [
+            (160u32, "100 mi (160 km)"),
+            (400, "250 mi (400 km)"),
+            (800, "500 mi (800 km)"),
+            (1600, "1,000 mi (1,600 km)"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if draw::radio(
+                ui,
+                Pos2::new(x, g2.top()),
+                Id::new(("set-ev-rad", i)),
+                label,
+                d.events_radius_km == *km,
+                th,
+            ) {
+                d.events_radius_km = *km;
+            }
+            x += draw::text_width(&p, label, 12.5, false) + 34.0;
+        }
+
+        let g3 = group(
+            &p,
+            Rect::from_min_size(
+                Pos2::new(r.left(), g2.bottom() + 20.0),
+                Vec2::new(r.width(), 74.0),
+            ),
+            "Notifications",
+            th,
+        );
+        draw::checkbox(
+            ui,
+            g3.min,
+            Id::new("set-ev-notify"),
+            "Notify me about new natural events near my home and favorite places",
+            &mut d.events_notify,
+            th,
+        );
+        let mut x = g3.left() + 22.0;
+        let lab = text(
+            &p,
+            Pos2::new(x, g3.top() + 33.0),
+            Align2::LEFT_CENTER,
+            "Within",
+            12.0,
+            fg(th),
+            false,
+            th.shadow,
+        );
+        x = lab.right() + 10.0;
+        for (i, (km, label)) in [
+            (80u32, "50 mi (80 km)"),
+            (160, "100 mi (160 km)"),
+            (400, "250 mi (400 km)"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if draw::radio(
+                ui,
+                Pos2::new(x, g3.top() + 24.0),
+                Id::new(("set-ev-nkm", i)),
+                label,
+                d.events_notify_km == *km,
+                th,
+            ) {
+                d.events_notify_km = *km;
+            }
+            x += draw::text_width(&p, label, 12.5, false) + 34.0;
+        }
+
+        let g4 = group(
+            &p,
+            Rect::from_min_size(
+                Pos2::new(r.left(), g3.bottom() + 20.0),
+                Vec2::new(r.width(), 52.0),
+            ),
+            "Check for new events every",
+            th,
+        );
+        let mut x = g4.left();
+        for (i, (m, label)) in [
+            (15u32, "15 min"),
+            (30, "30 min"),
+            (60, "1 hour"),
+            (120, "2 hours"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if draw::radio(
+                ui,
+                Pos2::new(x, g4.top()),
+                Id::new(("set-ev-ref", i)),
+                label,
+                d.events_refresh_mins == *m,
+                th,
+            ) {
+                d.events_refresh_mins = *m;
+            }
+            x += draw::text_width(&p, label, 12.5, false) + 40.0;
+        }
+        let note = "Data: NASA Earth Observatory Natural Event Tracker (EONET). Locations are approximate and events appear once agencies report them.";
+        let g = p.layout(note.to_string(), draw::font(11.5, false), dim, r.width());
+        if g4.bottom() + 14.0 + g.size().y < r.bottom() + 8.0 {
+            p.galley(Pos2::new(r.left(), g4.bottom() + 14.0), g, dim);
         }
     }
 

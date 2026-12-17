@@ -9,6 +9,7 @@ static GLOBAL: alloc_stats::Counting = alloc_stats::Counting;
 
 mod desktop;
 mod draw;
+mod events;
 mod glossary;
 mod icons;
 mod map;
@@ -53,11 +54,14 @@ struct App {
     toasts: notify::Toasts,
     places_menu: bool,
     map: map::MapState,
+    events: events::Events,
+    /// A setting changed by dragging; saved when the mouse is released.
+    settings_dirty: bool,
     map_hidden_since: Option<Instant>,
     /// True on macOS (or with --mac-themes): Mac window chrome and wording.
     mac_platform: bool,
     /// Broadcast ticker text, rebuilt only when the forecast changes.
-    ticker: std::cell::RefCell<(f64, String)>,
+    ticker: std::cell::RefCell<(f64, f64, String)>,
     client: Client,
     query: String,
     data: Option<Data>,
@@ -106,9 +110,11 @@ impl App {
             toasts: notify::Toasts::default(),
             places_menu: false,
             map: map::MapState::new(),
+            events: events::Events::new(),
+            settings_dirty: false,
             map_hidden_since: None,
             mac_platform: mac,
-            ticker: std::cell::RefCell::new((0.0, String::new())),
+            ticker: std::cell::RefCell::new((0.0, 0.0, String::new())),
             client: Client::new(),
             query: String::new(),
             data: None,
@@ -215,6 +221,123 @@ impl App {
         out
     }
 
+    /// Where natural-event distances are measured from: the place being
+    /// viewed, else home.
+    fn here(&self) -> Option<events::Here> {
+        if let Some(d) = &self.data {
+            return Some(events::Here {
+                name: d.loc.name.clone(),
+                lat: d.loc.lat,
+                lon: d.loc.lon,
+            });
+        }
+        self.cfg.home().map(|h| events::Here {
+            name: h.name,
+            lat: h.lat,
+            lon: h.lon,
+        })
+    }
+
+    /// Imperial units for views that may show before any forecast loads.
+    fn imperial(&self) -> bool {
+        self.settings
+            .units
+            .or(self.data.as_ref().map(|d| d.imperial))
+            .unwrap_or_else(|| {
+                self.cfg
+                    .home()
+                    .map(|h| imperial_country(h.country_code.as_deref()))
+                    .unwrap_or(false)
+            })
+    }
+
+    fn save_settings(&mut self) {
+        self.settings.store(&mut self.cfg);
+        self.save_cfg();
+    }
+
+    /// Centre the map on an event and switch to the Map tab.
+    fn show_event_on_map(&mut self, id: &str) {
+        let Some(e) = self.events.get(id) else { return };
+        let pts: Vec<(f64, f64)> = e
+            .fixes
+            .iter()
+            .map(|f| (f.lat, f.lon))
+            .chain(e.outline.iter().copied())
+            .collect();
+        self.map.focus(&pts);
+        self.map.selected_event = Some(id.to_string());
+        if !self.settings.map_events {
+            self.settings.map_events = true;
+            self.save_settings();
+        }
+        self.tab = Tab::Map;
+    }
+
+    /// Download natural events when due and announce new ones nearby.
+    fn events_tick(&mut self, ctx: &egui::Context, now: f64) {
+        if self.events.due(self.settings.events_refresh_mins) {
+            let client = self.client.clone();
+            self.events.fetch(ctx, &client);
+        }
+        let fresh = self.events.poll();
+        if fresh.is_empty() || !self.settings.events_notify {
+            return;
+        }
+        let mut places: Vec<Favorite> = Vec::new();
+        if let Some(h) = self.cfg.home() {
+            places.push(h);
+        }
+        for f in &self.cfg.favorites {
+            if !places.iter().any(|p| settings::same_place(p, f)) {
+                places.push(f.clone());
+            }
+        }
+        let km = self.settings.events_notify_km as f64;
+        let imperial = self.imperial();
+        let mut notes = Vec::new();
+        for e in &fresh {
+            if !self.settings.event_shown(&e.category) {
+                continue;
+            }
+            let best = places
+                .iter()
+                .map(|p| (p, weather::eonet::event_distance_km(e, p.lat, p.lon)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((p, _)) = best.filter(|(_, d)| *d <= km) {
+                let place = p.name.split(',').next().unwrap_or("").trim().to_string();
+                let body = format!(
+                    "{} ({} away)",
+                    e.title,
+                    weather::eonet::distance_text(e, p.lat, p.lon, imperial)
+                );
+                notes.push(Note {
+                    title: format!("New {} near {place}", singular(e.category_name())),
+                    body,
+                    severe: false,
+                    is_alert: false,
+                    event: Some(e.id.clone()),
+                });
+            }
+        }
+        let extra = notes.len().saturating_sub(3);
+        notes.truncate(3);
+        if extra > 0 {
+            notes.push(Note {
+                title: format!("{extra} more natural events nearby"),
+                body: "Open the Natural Events tab to see them all.".into(),
+                severe: false,
+                is_alert: false,
+                event: Some(String::new()),
+            });
+        }
+        let s = self.settings.clone();
+        let style = self.th().style;
+        for n in notes {
+            self.deliver(n, &s, style, now);
+        }
+    }
+
     fn go_to(&mut self, ctx: &egui::Context, f: &Favorite) {
         self.query = f.name.clone();
         self.fetch(ctx, Target::Loc(fav_to_loc(f)));
@@ -304,7 +427,7 @@ impl App {
                     self.error = None;
                     let notes = self.watcher.check(&d, &self.settings);
                     self.data = Some(d);
-                    self.ticker.replace((0.0, String::new()));
+                    self.ticker.replace((0.0, 0.0, String::new()));
                     // The previous forecast and response buffers were just freed.
                     mem::trim();
                     let s = self.settings.clone();
@@ -1828,10 +1951,36 @@ fn status_bar(app: &App, ui: &mut Ui, rect: Rect, now: f64) {
                 views::ticker(&p, rect, th, "Retrieving the latest forecast data...", now);
             } else {
                 let mut cache = app.ticker.borrow_mut();
-                if cache.0 != d.fetched_unix || cache.1.is_empty() {
-                    *cache = (d.fetched_unix, views::ticker_text(d));
+                let ev_at = app
+                    .events
+                    .feed
+                    .as_ref()
+                    .map(|f| f.fetched_unix)
+                    .unwrap_or(0.0);
+                if cache.0 != d.fetched_unix || cache.1 != ev_at || cache.2.is_empty() {
+                    let mut msg = views::ticker_text(d);
+                    let near = app.events.nearby(
+                        &app.settings,
+                        d.loc.lat,
+                        d.loc.lon,
+                        app.settings.events_radius_km as f64,
+                    );
+                    for (e, _) in near.iter().take(3) {
+                        let mut item = format!(
+                            "NATURAL EVENT: {} ({}), {}",
+                            e.title,
+                            e.category_name().to_lowercase(),
+                            weather::eonet::distance_text(e, d.loc.lat, d.loc.lon, d.imperial)
+                        );
+                        if let Some(sz) = events::size_text(e, d.imperial) {
+                            item.push_str(&format!(", {sz}"));
+                        }
+                        msg.push_str("   •   ");
+                        msg.push_str(&item);
+                    }
+                    *cache = (d.fetched_unix, ev_at, msg);
                 }
-                views::ticker(&p, rect, th, &cache.1, now);
+                views::ticker(&p, rect, th, &cache.2, now);
             }
             return;
         }
@@ -2002,6 +2151,7 @@ fn tab_area(app: &mut App, ui: &mut Ui, rect: Rect, now: f64) {
         (Tab::Air, "Air Quality".to_string()),
         (Tab::Alerts, alerts_label),
         (Tab::Map, "Map".to_string()),
+        (Tab::Events, "Natural Events".to_string()),
     ];
     let page = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + tab_h), rect.max);
 
@@ -2110,6 +2260,20 @@ fn tab_area(app: &mut App, ui: &mut Ui, rect: Rect, now: f64) {
 
     let content = page.shrink(12.0);
     let clock12 = app.clock12();
+    if app.tab == Tab::Events {
+        events_tab(app, ui, content, &th, now);
+        return;
+    }
+    if app.tab == Tab::Map {
+        map_tab(app, ui, page.shrink(2.0), &th);
+        return;
+    }
+    let mut content = content;
+    if app.tab == Tab::Overview && app.loading_since.is_none() {
+        if let Some(b) = events_banner(app, ui, content, &th) {
+            content.min.y = b.bottom() + 8.0;
+        }
+    }
     match &app.data {
         None => {
             let p = ui.painter_at(content);
@@ -2132,17 +2296,7 @@ fn tab_area(app: &mut App, ui: &mut Ui, rect: Rect, now: f64) {
         }
         Some(d) => {
             let action = match app.tab {
-                Tab::Map => {
-                    let markers = app.map_markers();
-                    let client = app.client.clone();
-                    if let Some(map::Action::Go(f)) =
-                        app.map
-                            .show(ui, page.shrink(2.0), &th, &client, &markers, d.imperial)
-                    {
-                        app.go_to(&ui.ctx().clone(), &f);
-                    }
-                    None
-                }
+                Tab::Map | Tab::Events => None,
                 Tab::Overview => views::overview(ui, content, &th, d, clock12),
                 Tab::Hourly => {
                     views::hourly(ui, content, &th, d, clock12);
@@ -2166,6 +2320,182 @@ fn tab_area(app: &mut App, ui: &mut Ui, rect: Rect, now: f64) {
             }
         }
     }
+}
+
+fn singular(category: &str) -> String {
+    let c = category.to_lowercase();
+    match c.as_str() {
+        "wildfires" => "wildfire".into(),
+        "severe storms" => "severe storm".into(),
+        "volcanoes" => "volcano".into(),
+        "floods" => "flood".into(),
+        "earthquakes" => "earthquake".into(),
+        "landslides" => "landslide".into(),
+        "temperature extremes" => "temperature extreme".into(),
+        "man-made" => "man-made event".into(),
+        _ => format!("{c} event"),
+    }
+}
+
+fn events_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme, now: f64) {
+    let here = app.here();
+    let imperial = app.imperial();
+    let clock12 = app.clock12();
+    let mut s = app.settings.clone();
+    let act = app
+        .events
+        .show(ui, rect, th, &mut s, here.as_ref(), imperial, clock12, now);
+    if s != app.settings {
+        app.settings = s;
+        app.save_settings();
+    }
+    match act {
+        Some(events::EvAction::ShowOnMap(id)) => app.show_event_on_map(&id),
+        Some(events::EvAction::Refresh) => {
+            let client = app.client.clone();
+            app.events.fetch(ui.ctx(), &client);
+        }
+        Some(events::EvAction::SettingsChanged) | None => {}
+    }
+}
+
+fn map_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) {
+    let markers = app.map_markers();
+    let client = app.client.clone();
+    let imperial = app.imperial();
+    let evs: Vec<&weather::eonet::Event> = if app.settings.map_events {
+        app.events
+            .feed
+            .as_ref()
+            .map(|f| {
+                f.events
+                    .iter()
+                    .filter(|e| app.settings.event_shown(&e.category))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut opts = map::Layers {
+        events: app.settings.map_events,
+        radar_opacity: app.settings.radar_opacity,
+    };
+    let before = opts;
+    let action = app
+        .map
+        .show(ui, rect, th, &client, &markers, &evs, &mut opts, imperial);
+    drop(evs);
+    if opts != before {
+        app.settings.map_events = opts.events;
+        app.settings.radar_opacity = opts.radar_opacity;
+        // Saved when the slider is released, not on every drag step.
+        if !ui.ctx().input(|i| i.pointer.any_down()) || opts.events != before.events {
+            app.save_settings();
+        } else {
+            app.settings_dirty = true;
+        }
+    } else if app.settings_dirty && !ui.ctx().input(|i| i.pointer.any_down()) {
+        app.settings_dirty = false;
+        app.save_settings();
+    }
+    match action {
+        Some(map::Action::Go(f)) => app.go_to(&ui.ctx().clone(), &f),
+        Some(map::Action::EventDetails(id)) => {
+            app.events.select(id);
+            app.tab = Tab::Events;
+        }
+        None => {}
+    }
+}
+
+/// Small card above the Overview when ongoing natural events are nearby.
+/// Returns its rect when shown.
+fn events_banner(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) -> Option<Rect> {
+    let (lat, lon, imperial) = app
+        .data
+        .as_ref()
+        .map(|d| (d.loc.lat, d.loc.lon, d.imperial))?;
+    let km = app.settings.events_radius_km as f64;
+    let near = app.events.nearby(&app.settings, lat, lon, km);
+    let (first, _) = *near.first()?;
+    let n = near.len();
+    let r = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 34.0));
+    let resp = ui.interact(r, Id::new("ev-banner"), egui::Sense::click());
+    let p = ui.painter_at(r);
+    draw::card(&p, r, th, resp.hovered());
+    icons::event_icon(
+        &p,
+        Pos2::new(r.left() + 19.0, r.center().y),
+        22.0,
+        &first.category,
+    );
+    let tc = if th.style == Style::Broadcast {
+        th.text
+    } else {
+        Color32::BLACK
+    };
+    let radius = events::radius_text(app.settings.events_radius_km, imperial);
+    let head = if n == 1 {
+        format!("1 natural event within {radius}:")
+    } else {
+        format!("{n} natural events within {radius}. Nearest:")
+    };
+    let hr = text(
+        &p,
+        Pos2::new(r.left() + 38.0, r.center().y),
+        Align2::LEFT_CENTER,
+        &head,
+        12.5,
+        tc,
+        true,
+        th.shadow,
+    );
+    let detail = format!(
+        "{} ({}), {}",
+        first.title,
+        first.category_name().to_lowercase(),
+        weather::eonet::distance_text(first, lat, lon, imperial)
+    );
+    let more = "View all ›";
+    let mw = draw::text_width(&p, more, 12.0, true);
+    text(
+        &p,
+        Pos2::new(hr.right() + 6.0, r.center().y),
+        Align2::LEFT_CENTER,
+        &draw::fit(&p, &detail, 12.5, false, r.right() - hr.right() - mw - 30.0),
+        12.5,
+        tc,
+        false,
+        th.shadow,
+    );
+    text(
+        &p,
+        Pos2::new(r.right() - 10.0, r.center().y),
+        Align2::RIGHT_CENTER,
+        more,
+        12.0,
+        if th.style == Style::Broadcast {
+            th.hot
+        } else {
+            hex(0x0645AD)
+        },
+        true,
+        th.shadow,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        let id = first.id.clone();
+        app.events.select(id);
+        if !app.settings.events_near {
+            app.settings.events_near = true;
+            app.save_settings();
+        }
+        app.tab = Tab::Events;
+    }
+    Some(r)
 }
 
 fn welcome(p: &egui::Painter, rect: Rect, th: &Theme) {
@@ -2242,6 +2572,7 @@ impl eframe::App for App {
             }
         }
         self.poll(now);
+        self.events_tick(ctx, now);
         if self.applied_theme != Some(self.theme) {
             apply_visuals(ctx, self.th());
             self.applied_theme = Some(self.theme);
@@ -2382,7 +2713,7 @@ impl eframe::App for App {
         }
 
         // Built-in notification pop-ups, above everything else.
-        if let Some(notify::ToastClick::OpenAlerts) = self.toasts.show(
+        match self.toasts.show(
             ctx,
             &th,
             toast_area,
@@ -2390,8 +2721,18 @@ impl eframe::App for App {
             self.dialog.open || th.mac.is_some_and(|m| m != Mac::Platinum),
             self.dialog.open,
         ) {
-            self.tab = Tab::Alerts;
-            self.dialog.open = false;
+            Some(notify::ToastClick::OpenAlerts) => {
+                self.tab = Tab::Alerts;
+                self.dialog.open = false;
+            }
+            Some(notify::ToastClick::OpenEvent(id)) => {
+                self.tab = Tab::Events;
+                if !id.is_empty() {
+                    self.events.select(id);
+                }
+                self.dialog.open = false;
+            }
+            None => {}
         }
 
         let blocked = self.dialog.open || self.places_menu || self.theme_menu;
@@ -2437,6 +2778,7 @@ impl App {
                     body: "This is how weather notifications will look and sound.".into(),
                     severe: false,
                     is_alert: false,
+                    event: None,
                 };
                 if s.delivery == settings::Delivery::Off {
                     self.say("Notifications are turned off".into());

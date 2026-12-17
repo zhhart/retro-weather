@@ -30,6 +30,12 @@ VIEWS (default: current + 12 h hourly + 7-day + alerts):
     -f, --full             Everything, with extra detail
     -c, --compact          One-line summary (for status bars / scripts)
     -j, --json             Raw JSON from the data sources
+    -e, --events           NASA EONET natural events (also: weather events)
+        --near             With --events: only events near the location
+        --radius <N>       Distance for --near in mi or km (default 500 mi / 800 km)
+        --category <ID>    With --events: wildfires, severeStorms, volcanoes,
+                           floods, seaLakeIce, earthquakes, ... (repeatable)
+        --limit <N>        With --events: show at most N events (default 40)
 
 OPTIONS:
     -u, --units <SYSTEM>   metric | imperial (default: imperial for US, else metric)
@@ -52,6 +58,7 @@ DATA SOURCES (free, open, no API key):
     Places       Open-Meteo geocoding (GeoNames).
     Air quality  Copernicus Atmosphere Monitoring Service (CAMS).
     Alerts       NOAA National Weather Service (api.weather.gov).
+    Events       NASA Earth Observatory Natural Event Tracker (EONET).
     Weather data by Open-Meteo.com, licensed CC BY 4.0.
 
 EXAMPLES:
@@ -60,6 +67,8 @@ EXAMPLES:
     weather -d 14 Tokyo
     weather -H 48 -m \"Berlin, Germany\"
     weather -c 94103
+    weather events --near
+    weather events --category wildfires --limit 20
 ";
 
 #[derive(Default)]
@@ -81,6 +90,11 @@ struct Opts {
     save: bool,
     no_color: bool,
     no_icons: bool,
+    events: bool,
+    near: bool,
+    radius: Option<f64>,
+    categories: Vec<String>,
+    limit: Option<usize>,
 }
 
 fn parse_args() -> Result<Option<Opts>, String> {
@@ -192,12 +206,50 @@ fn parse_args() -> Result<Option<Opts>, String> {
             "--save" => o.save = true,
             "--no-color" | "--no-colour" => o.no_color = true,
             "--no-icons" => o.no_icons = true,
+            "-e" | "--events" => o.events = true,
+            "--near" => o.near = true,
+            "--radius" => {
+                let v = req(&args, &mut i, inline, "--radius")?;
+                o.radius = Some(
+                    v.parse::<f64>()
+                        .ok()
+                        .filter(|r| *r > 0.0)
+                        .ok_or("--radius needs a positive number")?,
+                );
+            }
+            "--category" => {
+                let v = req(&args, &mut i, inline, "--category")?;
+                let id = weather::eonet::CATEGORIES
+                    .iter()
+                    .find(|(id, name)| id.eq_ignore_ascii_case(&v) || name.eq_ignore_ascii_case(&v))
+                    .map(|(id, _)| id.to_string())
+                    .ok_or_else(|| {
+                        let ids: Vec<&str> = weather::eonet::CATEGORIES
+                            .iter()
+                            .map(|(id, _)| *id)
+                            .collect();
+                        format!("unknown category '{v}'; use one of: {}", ids.join(", "))
+                    })?;
+                o.categories.push(id);
+            }
+            "--limit" => {
+                let v = req(&args, &mut i, inline, "--limit")?;
+                o.limit = Some(v.parse().map_err(|_| "--limit needs a number")?);
+            }
             f if f.starts_with('-') && f.len() > 1 && f.parse::<f64>().is_err() => {
                 return Err(format!("unknown option '{f}' (see --help)"))
             }
             _ => o.location.push(a),
         }
         i += 1;
+    }
+    // "weather events ..." is the same as "weather --events ...".
+    if o.location
+        .first()
+        .is_some_and(|w| w.eq_ignore_ascii_case("events"))
+    {
+        o.location.remove(0);
+        o.events = true;
     }
     Ok(Some(o))
 }
@@ -271,6 +323,126 @@ fn raw<T>(r: &Option<Result<(T, String), String>>) -> String {
     }
 }
 
+/// `weather events`: recent natural events from NASA EONET.
+fn events(
+    client: &Client,
+    o: &Opts,
+    cfg: &Config,
+    color: bool,
+    width: usize,
+) -> Result<(), String> {
+    use weather::eonet;
+    // A location is only needed for distances; it is optional worldwide.
+    let loc = if o.near || !o.location.is_empty() || o.lat.is_some() {
+        Some(resolve(client, o, cfg)?)
+    } else {
+        resolve(client, o, cfg).ok()
+    };
+    let imperial = match o.units.as_deref().or(cfg.units.as_deref()) {
+        Some(u) => u == "imperial",
+        None => imperial_country(loc.as_ref().and_then(|l| l.country_code.as_deref())),
+    };
+    let ctx = Ctx {
+        color,
+        icons: false,
+        clock12: imperial,
+        imperial,
+        width,
+    };
+    let feed = client.eonet_events()?;
+    let radius_km = o
+        .radius
+        .map(|r| if imperial { r * 1.609_344 } else { r })
+        .unwrap_or(800.0);
+    let mut list: Vec<(&eonet::Event, Option<f64>)> = feed
+        .events
+        .iter()
+        .filter(|e| o.categories.is_empty() || o.categories.contains(&e.category))
+        .map(|e| {
+            (
+                e,
+                loc.as_ref()
+                    .map(|l| eonet::event_distance_km(e, l.lat, l.lon)),
+            )
+        })
+        .filter(|(_, d)| !o.near || d.is_some_and(|d| d <= radius_km))
+        .collect();
+    if o.near {
+        list.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    } else {
+        list.sort_by(|a, b| b.0.updated().cmp(a.0.updated()));
+    }
+    if o.json {
+        let ev: Vec<&eonet::Event> = list.iter().map(|(e, _)| *e).collect();
+        println!("{}", serde_json::to_string(&ev).map_err(|e| e.to_string())?);
+        return Ok(());
+    }
+    let scope = match (&loc, o.near) {
+        (Some(l), true) => {
+            let r = if imperial {
+                radius_km / 1.609_344
+            } else {
+                radius_km
+            };
+            format!(
+                "within {r:.0} {} of {}",
+                if imperial { "mi" } else { "km" },
+                l.name
+            )
+        }
+        _ => "worldwide".to_string(),
+    };
+    println!(
+        "{}",
+        ctx.bold(&format!("Natural events {scope}: {} found", list.len()))
+    );
+    println!(
+        "{}",
+        ctx.dim(&format!(
+            "Open events updated in the last {} days and events closed in the last {} days. Source: NASA EONET{}",
+            eonet::OPEN_DAYS,
+            eonet::CLOSED_DAYS,
+            if feed.partial { " (some categories failed to load)" } else { "" }
+        ))
+    );
+    let limit = o.limit.unwrap_or(40);
+    for (e, _) in list.iter().take(limit) {
+        let date = util::fmt_day(e.updated());
+        let status = if e.is_open() { "" } else { " (ended)" };
+        let size = e
+            .magnitude()
+            .map(|(v, u)| eonet::magnitude_text(v, u, imperial))
+            .unwrap_or_default();
+        let dist = loc
+            .as_ref()
+            .map(|l| eonet::distance_text(e, l.lat, l.lon, imperial))
+            .unwrap_or_default();
+        println!(
+            "  {}  {}  {}",
+            util::pad(&ctx.dim(&date), 10),
+            util::pad(e.category_name(), 20),
+            ctx.bold(&format!("{}{status}", e.title))
+        );
+        let detail: Vec<&str> = [size.as_str(), dist.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !detail.is_empty() {
+            println!("  {}  {}", " ".repeat(32), ctx.dim(&detail.join(" · ")));
+        }
+    }
+    if list.len() > limit {
+        println!(
+            "{}",
+            ctx.dim(&format!(
+                "  … and {} more (use --limit)",
+                list.len() - limit
+            ))
+        );
+    }
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let Some(o) = parse_args()? else {
         return Ok(());
@@ -296,6 +468,10 @@ fn run() -> Result<(), String> {
             width,
         };
         return search(&client, &ctx, q);
+    }
+
+    if o.events {
+        return events(&client, &o, &cfg, color, width);
     }
 
     let loc = resolve(&client, &o, &cfg)?;

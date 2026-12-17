@@ -26,6 +26,11 @@ Script Editor). Settings are stored in
 ~/Library/Application Support/weather-cli/config and map tiles are cached
 in ~/Library/Caches/weather-cli.
 
+Natural Events tab: wildfires, storms, volcanoes, floods, icebergs and
+more worldwide from NASA's Earth Observatory Natural Event Tracker
+(EONET), with a "near me" filter, map layer and optional notifications.
+
 Data: Open-Meteo.com (CC BY 4.0), Copernicus CAMS, NOAA/NWS, map tiles
 (c) OpenStreetMap contributors, radar from NOAA (via Iowa Environmental
-Mesonet), Environment and Climate Change Canada, and Deutscher Wetterdienst.
+Mesonet), Environment and Climate Change Canada, and Deutscher Wetterdienst,
+natural events from NASA EONET.
