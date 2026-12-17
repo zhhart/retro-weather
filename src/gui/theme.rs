@@ -74,6 +74,7 @@ pub fn group_label(group: &str) -> &'static str {
         "MacOSX" => "Mac OS X",
         "MacModern" => "Modern macOS",
         "Holiday" => "Holiday scenes",
+        "System" => "System",
         _ => "TV weather broadcast style",
     }
 }
@@ -892,7 +893,91 @@ fn holidays() -> Vec<Theme> {
     ]
 }
 
+/// Theme id of the native "System" look.
+pub const SYSTEM: &str = "system";
+
+/// Themes for the platform, without holiday themes out of season.
 pub fn for_platform(mac: bool) -> Vec<Theme> {
+    let season = crate::app_core::holiday_season();
+    let mut v = platform_themes(mac);
+    v.retain(|t| season || t.group != "Holiday");
+    v
+}
+
+/// Default retro theme for the platform (used when the System look is not
+/// available).
+pub fn retro_default(mac: bool) -> &'static str {
+    if mac {
+        "mac-yosemite"
+    } else {
+        "xp-blue"
+    }
+}
+
+/// Colours for the custom-painted parts (map, charts, scenes, icons) of the
+/// native System look, matching the OS light / dark mode and accent colour.
+pub fn system(dark: bool, accent: Color32) -> Theme {
+    let mut t = modern(SYSTEM, "System", Mac::BigSur);
+    t.group = "System";
+    let a = accent;
+    t.accent = a;
+    t.hot = a;
+    t.hover = a;
+    t.progress = a;
+    t.tab_hot = a;
+    t.chart_line = a;
+    t.chart_fill = Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 60);
+    t.go = flat(a);
+    if dark {
+        let card = hex(0x2C2C2E);
+        t.text = hex(0xF2F2F7);
+        t.dim = hex(0x98989F);
+        t.pane_text = t.text;
+        t.pane_dim = t.dim;
+        t.title_text = t.text;
+        t.group_head_text = t.text;
+        t.header_text = t.text;
+        t.button_text = t.text;
+        t.tab_text = t.text;
+        t.tab_sel_text = t.text;
+        t.status_text = t.dim;
+        t.card = flat(card);
+        t.card_border = hex(0x48484A);
+        t.page = flat(hex(0x1C1C1E));
+        t.body = flat(hex(0x1C1C1E));
+        t.group_body = flat(card);
+        t.group_head = flat(card);
+        t.group_border = hex(0x48484A);
+        t.button = flat(hex(0x3A3A3C));
+        t.button_border = hex(0x545458);
+        t.header_row = flat(card);
+        t.row_alt = hex(0x262628);
+        t.toolbar = flat(hex(0x2C2C2E));
+        t.title = flat(hex(0x2C2C2E));
+        t.status = flat(hex(0x2C2C2E));
+        t.pane = flat(hex(0x232325));
+        t.face = hex(0x3A3A3C);
+        t.warm = hex(0xFF9F0A);
+        t.cool = hex(0x64D2FF);
+    }
+    t
+}
+
+/// Menu entry for the native look. Choosing it restarts the app in the
+/// native front end; the colours only serve as the menu swatch.
+fn system_entry() -> Theme {
+    let mut t = modern(SYSTEM, "System (native look)", Mac::BigSur);
+    t.group = "System";
+    t
+}
+
+fn platform_themes(mac: bool) -> Vec<Theme> {
+    let mut v = vec![system_entry()];
+    v.extend(retro_themes(mac));
+    v
+}
+
+fn retro_themes(mac: bool) -> Vec<Theme> {
     if mac {
         let mut v = vec![
             platinum(),
@@ -900,7 +985,6 @@ pub fn for_platform(mac: bool) -> Vec<Theme> {
             aqua("mac-graphite", "Aqua Graphite (10.0-10.4)", 0x6E7C8C),
             leopard(),
             modern("mac-yosemite", "Yosemite (10.10-10.15)", Mac::Yosemite),
-            modern("mac-bigsur", "Big Sur (11+)", Mac::BigSur),
         ];
         v.extend(
             all()

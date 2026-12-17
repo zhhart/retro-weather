@@ -433,6 +433,25 @@ impl Core {
     }
 }
 
+// ----------------------------------------------------------------- relaunch
+
+/// Start a fresh copy of `weather-gui` (after switching between the native
+/// and retro looks) and exit this process.
+pub fn relaunch() -> ! {
+    let exe = std::env::current_exe().unwrap_or_else(|_| "weather-gui".into());
+    let name = if cfg!(windows) {
+        "weather-gui.exe"
+    } else {
+        "weather-gui"
+    };
+    let sibling = exe.with_file_name(name);
+    let path = if sibling.exists() { sibling } else { exe };
+    if let Err(e) = std::process::Command::new(&path).spawn() {
+        eprintln!("weather-gui: could not restart {}: {e}", path.display());
+    }
+    std::process::exit(0)
+}
+
 // ------------------------------------------------------------ holiday season
 
 /// Holiday themes and scenes are available from 1 November to 31 January
@@ -490,9 +509,45 @@ pub fn local_offset_secs() -> i64 {
                 .unwrap_or(0)
         })
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        windows_offset()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         0
+    }
+}
+
+#[cfg(windows)]
+fn windows_offset() -> i64 {
+    #[repr(C)]
+    struct SystemTime([u16; 8]);
+    #[repr(C)]
+    struct TimeZoneInformation {
+        bias: i32,
+        standard_name: [u16; 32],
+        standard_date: SystemTime,
+        standard_bias: i32,
+        daylight_name: [u16; 32],
+        daylight_date: SystemTime,
+        daylight_bias: i32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTimeZoneInformation(tzi: *mut TimeZoneInformation) -> u32;
+    }
+    // SAFETY: the struct matches TIME_ZONE_INFORMATION and is fully written by the call.
+    unsafe {
+        let mut tzi: TimeZoneInformation = std::mem::zeroed();
+        let r = GetTimeZoneInformation(&mut tzi);
+        let extra = match r {
+            1 => tzi.standard_bias,
+            2 => tzi.daylight_bias,
+            0 => 0,
+            _ => return 0,
+        };
+        -((tzi.bias + extra) as i64) * 60
     }
 }
 

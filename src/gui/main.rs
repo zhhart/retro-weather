@@ -15,6 +15,7 @@ mod glossary;
 mod icons;
 mod map;
 mod mem;
+mod native;
 mod notify;
 mod scene;
 mod settings;
@@ -63,6 +64,8 @@ struct App {
     #[cfg(feature = "alloc-stats")]
     stats: (Instant, u64, usize),
     start: Instant,
+    /// Why the native System look could not start (None if it can).
+    native_error: Option<String>,
 }
 
 impl App {
@@ -71,16 +74,26 @@ impl App {
         initial: Option<String>,
         theme_arg: Option<String>,
         mac: bool,
+        native_error: Option<String>,
     ) -> Self {
         setup_fonts(&cc.egui_ctx, mac);
         let themes: Vec<Rc<Theme>> = theme::for_platform(mac).into_iter().map(Rc::new).collect();
         let ctx = cc.egui_ctx.clone();
         let core = app_core::Core::new(Arc::new(move || ctx.request_repaint()));
-        let default_theme = if mac { "mac-aqua" } else { "xp-blue" };
         let wanted = theme_arg
             .or(core.cfg.theme.clone())
-            .unwrap_or_else(|| default_theme.into());
-        let theme = themes.iter().position(|t| t.id == wanted).unwrap_or(0);
+            .filter(|t| t != theme::SYSTEM)
+            .unwrap_or_else(|| theme::retro_default(mac).into());
+        // Out-of-season holiday themes (and retired ones) fall back to the default.
+        let theme = themes
+            .iter()
+            .position(|t| t.id == wanted)
+            .or_else(|| {
+                themes
+                    .iter()
+                    .position(|t| t.id == theme::retro_default(mac))
+            })
+            .unwrap_or(0);
         let mut app = App {
             core,
             themes,
@@ -104,7 +117,11 @@ impl App {
             #[cfg(feature = "alloc-stats")]
             stats: (Instant::now(), 0, 0),
             start: Instant::now(),
+            native_error,
         };
+        if let Some(e) = &app.native_error {
+            app.core.say(e.clone());
+        }
         app.core.start(initial);
         app
     }
@@ -167,6 +184,15 @@ impl App {
     }
 
     fn set_theme(&mut self, i: usize) {
+        if self.themes[i].id == theme::SYSTEM {
+            if let Some(e) = &self.native_error {
+                self.core.say(e.clone());
+                return;
+            }
+            self.core.cfg.theme = Some(theme::SYSTEM.into());
+            self.core.save_cfg();
+            app_core::relaunch();
+        }
         self.theme = i;
         self.core.cfg.theme = Some(self.themes[i].id.to_string());
         let _ = self.core.cfg.save();
@@ -884,7 +910,7 @@ fn resize_handles(ui: &mut Ui, full: Rect) {
 
 fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
     let th = app.th_rc();
-    let ctx = ui.ctx().clone();
+    let _ctx = ui.ctx().clone();
     {
         let p = ui.painter();
         match th.mac {
@@ -2439,18 +2465,19 @@ impl eframe::App for App {
 }
 
 impl App {
-    fn handle_dialog(&mut self, ctx: &egui::Context, a: Action, now: f64) {
+    fn handle_dialog(&mut self, _ctx: &egui::Context, a: Action, now: f64) {
         match a {
             Action::Ok | Action::Apply => {
                 let units_changed = self.dialog.draft.units != self.core.settings.units;
                 self.core.settings = self.dialog.draft.clone();
                 self.core.cfg.favorites = self.dialog.favorites.clone();
                 self.core.cfg.set_home(self.dialog.home.as_ref());
-                if self.dialog.theme != self.theme {
-                    self.set_theme(self.dialog.theme);
-                }
                 self.core.settings.store(&mut self.core.cfg);
                 self.core.save_cfg();
+                if self.dialog.theme != self.theme {
+                    self.set_theme(self.dialog.theme);
+                    self.dialog.theme = self.theme;
+                }
                 if units_changed && self.core.data.is_some() {
                     self.core.refresh();
                 }
@@ -2540,7 +2567,7 @@ fn main() -> eframe::Result {
                 return Ok(());
             }
             "-h" | "--help" => {
-                println!("weather-gui [LOCATION] [--theme ID] [--mac-themes] [--export-sounds DIR]\n\nThemes:");
+                println!("weather-gui [LOCATION] [--theme ID] [--mac-themes] [--export-sounds DIR]\n\nThemes (\"system\" is the native look):");
                 for t in theme::for_platform(mac) {
                     println!("  {:<14} {}", t.id, t.name);
                 }
@@ -2555,6 +2582,17 @@ fn main() -> eframe::Result {
             }
         }
     }
+    // The System look (native controls) is the default; retro themes are
+    // chosen with --theme or in Settings. If the native front end cannot
+    // start, fall back to a retro theme and say why.
+    let native_error = if native::wanted(theme.as_deref()) {
+        match native::start(initial.clone()) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => Some(e),
+        }
+    } else {
+        None
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Weather")
@@ -2572,6 +2610,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Weather",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, initial, theme, mac)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, initial, theme, mac, native_error)))),
     )
 }

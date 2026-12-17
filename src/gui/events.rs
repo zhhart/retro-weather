@@ -310,6 +310,26 @@ impl Events {
         self.view = v;
     }
 
+    /// Filtered, sorted feed indices and their distances (km, NaN if unknown).
+    #[allow(dead_code)]
+    pub fn visible(&mut self, s: &Settings, here: Option<&Here>) -> Vec<(usize, f64)> {
+        self.refilter(s, here);
+        self.view
+            .iter()
+            .map(|&i| (i, self.dist.get(i).copied().unwrap_or(f64::NAN)))
+            .collect()
+    }
+
+    #[allow(dead_code)]
+    pub fn search_text(&self) -> &str {
+        &self.search
+    }
+
+    #[allow(dead_code)]
+    pub fn set_search(&mut self, q: String) {
+        self.search = q;
+    }
+
     /// Feed age as "12 min ago".
     pub fn age_text(&self) -> String {
         let Some(f) = &self.feed else {

@@ -400,7 +400,20 @@ pub struct Layers {
     pub radar_opacity: u32,
 }
 
+/// Map commands from native toolbar controls.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug)]
+pub enum MapCmd {
+    Zoom(f32),
+    FitPlaces,
+    FitEvents,
+}
+
 pub struct MapState {
+    /// Leave out the painted zoom / layer controls (native front ends show
+    /// their own).
+    pub native_controls: bool,
+    cmds: Vec<MapCmd>,
     center: Vec2,
     zoom: f32,
     fitted: bool,
@@ -418,6 +431,8 @@ pub struct MapState {
 impl MapState {
     pub fn new() -> Self {
         MapState {
+            native_controls: false,
+            cmds: Vec::new(),
             center: Vec2::new(0.5, 0.4),
             zoom: 3.0,
             fitted: false,
@@ -447,6 +462,12 @@ impl MapState {
 
     fn to_screen(&self, rect: Rect, w: Vec2) -> Pos2 {
         rect.center() + (w - self.center) * self.world_px()
+    }
+
+    /// Queue a command for the next draw.
+    #[allow(dead_code)]
+    pub fn command(&mut self, c: MapCmd) {
+        self.cmds.push(c);
     }
 
     /// Frame these (lat, lon) points on the next draw.
@@ -558,6 +579,21 @@ impl MapState {
         if let Some(pts) = self.focus_pts.take() {
             self.fit_world(rect, &pts);
             self.zoom = self.zoom.min(8.0);
+        }
+        for c in std::mem::take(&mut self.cmds) {
+            match c {
+                MapCmd::Zoom(dz) => self.zoom_at(rect, None, dz),
+                MapCmd::FitPlaces => self.fit(rect, markers),
+                MapCmd::FitEvents => {
+                    let pts: Vec<Vec2> = events
+                        .iter()
+                        .filter_map(|e| e.latest())
+                        .map(|f| to_world(f.lat, f.lon))
+                        .collect();
+                    layers.events = true;
+                    self.fit_world(rect, &pts);
+                }
+            }
         }
 
         // ---- interaction
@@ -685,7 +721,9 @@ impl MapState {
                         action = Some(a);
                     }
                 }
-                self.controls(ui, rect, th, markers, events, layers);
+                if !self.native_controls {
+                    self.controls(ui, rect, th, markers, events, layers);
+                }
             });
         self.briefs = briefs;
         let attribution = if layers.events {

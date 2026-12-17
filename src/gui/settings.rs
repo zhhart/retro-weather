@@ -2,7 +2,7 @@
 
 use crate::draw::{self, text, Btn, Caption, Icon};
 use crate::notify::{self, SoundKind};
-use crate::theme::{hex, mix, rgba, Style, Theme};
+use crate::theme::{hex, mix, rgba, Scene, Style, Theme};
 use eframe::egui::{
     self, Align2, Color32, Id, Key, Order, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder,
     Vec2,
@@ -42,6 +42,48 @@ impl Delivery {
     }
 }
 
+/// Light or dark appearance for the System (native) theme.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Appearance {
+    /// Follow the operating system.
+    Auto,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub const ALL: [Appearance; 3] = [Appearance::Auto, Appearance::Light, Appearance::Dark];
+    pub fn id(self) -> &'static str {
+        match self {
+            Appearance::Auto => "auto",
+            Appearance::Light => "light",
+            Appearance::Dark => "dark",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Appearance::Auto => "Match system",
+            Appearance::Light => "Light",
+            Appearance::Dark => "Dark",
+        }
+    }
+    pub fn parse(s: &str) -> Appearance {
+        match s {
+            "light" => Appearance::Light,
+            "dark" => Appearance::Dark,
+            _ => Appearance::Auto,
+        }
+    }
+}
+
+/// Holiday scene choices for the System theme.
+pub const SCENES: [(Option<Scene>, &str, &str); 4] = [
+    (None, "off", "Off"),
+    (Some(Scene::FrontYard), "front-yard", "Front Yard"),
+    (Some(Scene::LivingRoom), "living-room", "Living Room"),
+    (Some(Scene::Fireside), "fireside", "Fireside"),
+];
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
     /// None = automatic by country, Some(true) = imperial.
@@ -78,6 +120,18 @@ pub struct Settings {
     pub map_events: bool,
     /// Radar overlay opacity, 10..=100 percent.
     pub radar_opacity: u32,
+    /// System theme: light / dark.
+    pub appearance: Appearance,
+    /// System theme: animated holiday scene (shown only in season).
+    pub holiday_scene: Option<Scene>,
+}
+
+impl Settings {
+    /// The holiday scene to show now (None outside November to January).
+    pub fn active_scene(&self) -> Option<Scene> {
+        self.holiday_scene
+            .filter(|_| crate::app_core::holiday_season())
+    }
 }
 
 impl Default for Settings {
@@ -109,6 +163,8 @@ impl Default for Settings {
             events_refresh_mins: 30,
             map_events: true,
             radar_opacity: 84,
+            appearance: Appearance::Auto,
+            holiday_scene: None,
         }
     }
 }
@@ -157,6 +213,12 @@ impl Settings {
             events_refresh_mins: num("events_refresh_mins", d.events_refresh_mins).max(5),
             map_events: flag("map_events", d.map_events),
             radar_opacity: num("radar_opacity", d.radar_opacity).clamp(10, 100),
+            appearance: get("appearance")
+                .map(Appearance::parse)
+                .unwrap_or(d.appearance),
+            holiday_scene: get("holiday_scene")
+                .and_then(|v| SCENES.iter().find(|s| s.1 == v))
+                .and_then(|s| s.0),
         }
     }
 
@@ -198,6 +260,16 @@ impl Settings {
         put("events_refresh_mins", self.events_refresh_mins.to_string());
         put("map_events", self.map_events.to_string());
         put("radar_opacity", self.radar_opacity.to_string());
+        put("appearance", self.appearance.id().to_string());
+        put(
+            "holiday_scene",
+            SCENES
+                .iter()
+                .find(|s| s.0 == self.holiday_scene)
+                .map(|s| s.1)
+                .unwrap_or("off")
+                .to_string(),
+        );
     }
 
     pub fn event_shown(&self, category: &str) -> bool {
@@ -509,6 +581,8 @@ impl Dialog {
             "MacClassic" => "Classic Mac OS",
             "MacOSX" => "Mac OS X",
             "MacModern" => "Modern macOS",
+            "Holiday" => "Holiday",
+            "System" => "System",
             _ => "TV broadcast",
         };
         for (c, gid) in groups.iter().enumerate() {

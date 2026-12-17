@@ -52,31 +52,31 @@ pub fn temp(v: Num) -> String {
         None => "--".into(),
     }
 }
-fn t_unit(imp: bool) -> &'static str {
+pub fn t_unit(imp: bool) -> &'static str {
     if imp {
         "°F"
     } else {
         "°C"
     }
 }
-fn w_unit(imp: bool) -> &'static str {
+pub fn w_unit(imp: bool) -> &'static str {
     if imp {
         "mph"
     } else {
         "km/h"
     }
 }
-fn precip(v: Num, imp: bool) -> String {
+pub fn precip(v: Num, imp: bool) -> String {
     match v {
         None => "--".into(),
         Some(p) if imp => format!("{p:.2} in"),
         Some(p) => format!("{p:.1} mm"),
     }
 }
-fn pct(v: Num) -> String {
+pub fn pct(v: Num) -> String {
     v.map(|p| format!("{p:.0}%")).unwrap_or_else(|| "--".into())
 }
-fn wind(speed: Num, dir: Num, imp: bool) -> String {
+pub fn wind(speed: Num, dir: Num, imp: bool) -> String {
     match speed {
         None => "--".into(),
         Some(s) => format!(
@@ -88,7 +88,7 @@ fn wind(speed: Num, dir: Num, imp: bool) -> String {
         ),
     }
 }
-fn celsius(v: f64, imp: bool) -> f64 {
+pub fn celsius(v: f64, imp: bool) -> f64 {
     if imp {
         (v - 32.0) * 5.0 / 9.0
     } else {
@@ -136,7 +136,7 @@ pub fn local_clock(d: &Data, clock12: bool, secs: bool) -> String {
     }
 }
 
-fn short_time(iso: &str, clock12: bool) -> String {
+pub fn short_time(iso: &str, clock12: bool) -> String {
     util::fmt_time(iso, clock12).trim().to_string()
 }
 
@@ -1047,8 +1047,15 @@ fn scroll_rows(
 
 // ------------------------------------------------------------------ hourly
 
-pub fn hourly(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) {
-    let p = ui.painter_at(rect);
+/// Temperature line and precipitation-chance bars for the next 48 hours.
+pub fn hourly_chart(
+    p: &egui::Painter,
+    chart: Rect,
+    th: &Theme,
+    d: &Data,
+    clock12: bool,
+    card: bool,
+) {
     let f = &d.f;
     let h = &f.hourly;
     let start = f.hourly_start();
@@ -1056,10 +1063,9 @@ pub fn hourly(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) {
     if start >= end {
         return;
     }
-
-    // Chart
-    let chart = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 170.0));
-    draw::card(&p, chart, th, false);
+    if card {
+        draw::card(p, chart, th, false);
+    }
     let plot = Rect::from_min_max(
         chart.min + Vec2::new(40.0, 22.0),
         chart.max - Vec2::new(14.0, 24.0),
@@ -1075,7 +1081,7 @@ pub fn hourly(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) {
     let dx = plot.width() / (n.max(2) - 1) as f32;
     let ypos = |v: f64| plot.bottom() - ((v - lo) / (hi - lo)) as f32 * plot.height();
     text(
-        &p,
+        p,
         chart.min + Vec2::new(10.0, 5.0),
         Align2::LEFT_TOP,
         &format!("Temperature & chance of precipitation, next {n} hours"),
@@ -1093,7 +1099,7 @@ pub fn hourly(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) {
             Stroke::new(1.0_f32, grid),
         );
         text(
-            &p,
+            p,
             Pos2::new(plot.left() - 6.0, y),
             Align2::RIGHT_CENTER,
             &temp(Some(v)),
@@ -1135,7 +1141,7 @@ pub fn hourly(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) {
                 Stroke::new(1.0_f32, mix(th.accent, th.card[0].1, 0.5)),
             );
             text(
-                &p,
+                p,
                 Pos2::new(x + 4.0, plot.top() + 2.0),
                 Align2::LEFT_TOP,
                 &util::fmt_day(t),
@@ -1147,7 +1153,7 @@ pub fn hourly(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) {
         }
         if k % 6 == 0 {
             text(
-                &p,
+                p,
                 Pos2::new(x, plot.bottom() + 11.0),
                 Align2::CENTER_CENTER,
                 util::fmt_hour(t, clock12).trim(),
@@ -1189,6 +1195,20 @@ pub fn hourly(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) {
             p.circle_stroke(*pt, 3.5, Stroke::new(1.5_f32, th.chart_line));
         }
     }
+}
+
+pub fn hourly(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) {
+    let p = ui.painter_at(rect);
+    let f = &d.f;
+    let h = &f.hourly;
+    let start = f.hourly_start();
+    let end = (start + 48).min(h.time.len());
+    if start >= end {
+        return;
+    }
+
+    let chart = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 170.0));
+    hourly_chart(&p, chart, th, d, clock12, true);
 
     // Table
     let table = Rect::from_min_max(Pos2::new(rect.left(), chart.bottom() + 10.0), rect.max);
@@ -2106,7 +2126,7 @@ pub fn alerts(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) {
 }
 
 /// NWS text is hard-wrapped; join lines within paragraphs.
-fn paragraphs(s: &str) -> String {
+pub fn paragraphs(s: &str) -> String {
     s.replace("\r\n", "\n")
         .split("\n\n")
         .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
