@@ -6,10 +6,11 @@
 //! It only re-arranges existing features; every control maps to something the
 //! standard layout already offers.
 
+use crate::app_core;
 use crate::draw::{self, text, Btn, Caption, Icon};
 use crate::theme::{hex, mix, rgba, Theme};
 use crate::views::{self, Tab};
-use crate::{balloon, glossary, places_menu, theme_menu, welcome, App, Target};
+use crate::{balloon, glossary, places_menu, theme_menu, welcome, App};
 use eframe::egui::{
     self, Align2, Color32, Id, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
     ViewportCommand,
@@ -272,18 +273,18 @@ fn sidebar_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, side: Rect, th: &Th
     );
 
     // Date/time and connection status.
-    let (status, ok) = if app.loading_since.is_some() {
+    let (status, ok) = if app.core.loading_since.is_some() {
         ("Updating forecast…", true)
-    } else if app.error.is_some() && app.data.is_none() {
+    } else if app.core.error.is_some() && app.core.data.is_none() {
         ("No connection", false)
-    } else if app.data.is_some() {
+    } else if app.core.data.is_some() {
         ("Live Internet Connection", true)
     } else {
         ("Not connected yet", false)
     };
     let sig = Pos2::new(panel.left() + 22.0, panel.top() + 108.0);
     connection_icon(p, sig, ok);
-    let when = match &app.data {
+    let when = match &app.core.data {
         Some(d) => {
             let date = util::fmt_day(&d.f.current.time);
             format!(
@@ -292,7 +293,7 @@ fn sidebar_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, side: Rect, th: &Th
                     .skip(1)
                     .collect::<Vec<_>>()
                     .join(" "),
-                views::local_clock(d, app.clock12(), false)
+                views::local_clock(d, app.core.clock12(), false)
             )
         }
         None => String::from("—"),
@@ -319,7 +320,12 @@ fn sidebar_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, side: Rect, th: &Th
     );
 
     // Navigation buttons.
-    let n_alerts = app.data.as_ref().map(|d| d.alert_list().len()).unwrap_or(0);
+    let n_alerts = app
+        .core
+        .data
+        .as_ref()
+        .map(|d| d.alert_list().len())
+        .unwrap_or(0);
     let alerts = if n_alerts > 0 {
         format!("ALERTS ({n_alerts})")
     } else {
@@ -350,7 +356,7 @@ fn sidebar_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, side: Rect, th: &Th
 
     // Footer: update status / notices and data credit.
     let foot = side.bottom() - 16.0;
-    let line = match (&app.notice, &app.data) {
+    let line = match (&app.core.notice, &app.core.data) {
         (Some((n, at)), _) if at.elapsed().as_secs() < 5 => n.clone(),
         (_, Some(d)) => {
             let age = ((util::now_unix() - d.fetched_unix) / 60.0).floor();
@@ -533,6 +539,7 @@ fn header_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, header: Rect, th: &T
     let x = header.left() + 22.0;
     // Location heading with a green drop-down triangle opens the Places menu.
     let name = app
+        .core
         .data
         .as_ref()
         .map(|d| d.loc.name.clone())
@@ -581,7 +588,7 @@ fn header_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, header: Rect, th: &T
             ui,
             field_rect,
             th,
-            &mut app.query,
+            &mut app.core.query,
             "City, ZIP code, or lat,lon",
         );
         if !resp.has_focus() && app.desk_search_focus {
@@ -594,8 +601,8 @@ fn header_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, header: Rect, th: &T
             Vec2::new(46.0, 24.0),
         );
         if draw::button(ui, go, Id::new("desk-go"), "Go", th, Btn::Go).clicked() || enter {
-            let q = app.query.clone();
-            app.fetch(&ctx, Target::Query(q));
+            let q = app.core.query.clone();
+            app.core.fetch(app_core::Target::Query(q));
             app.desk_search = false;
         }
         let (cancel, _) = link(
@@ -615,31 +622,32 @@ fn header_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, header: Rect, th: &T
         if change {
             app.desk_search = true;
             app.desk_search_focus = true;
-            app.query.clear();
+            app.core.query.clear();
             field_rect =
                 Rect::from_min_size(Pos2::new(x + 24.0, ly - 12.0), Vec2::new(260.0, 24.0));
         }
         lx = r1.right() + 18.0;
-        if app.data.is_some() {
-            let fav = if app.is_favorite() {
+        if app.core.data.is_some() {
+            let fav = if app.core.is_favorite() {
                 "Remove Favorite"
             } else {
                 "Save as Favorite"
             };
             let (f, r2) = link(ui, p, Pos2::new(lx, ly), fav, 12.5, true);
             if f {
-                app.toggle_favorite();
+                app.core.toggle_favorite();
             }
             lx = r2.right() + 18.0;
             let (rf, r3) = link(ui, p, Pos2::new(lx, ly), "Refresh", 12.5, true);
             if rf {
-                app.refresh(&ctx);
+                app.core.refresh();
             }
             lx = r3.right() + 18.0;
             let imp = app
+                .core
                 .settings
                 .units
-                .unwrap_or_else(|| app.data.as_ref().map(|d| d.imperial).unwrap_or(false));
+                .unwrap_or_else(|| app.core.data.as_ref().map(|d| d.imperial).unwrap_or(false));
             let (u, _) = link(
                 ui,
                 p,
@@ -649,10 +657,10 @@ fn header_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, header: Rect, th: &T
                 true,
             );
             if u {
-                app.settings.units = Some(!imp);
-                app.settings.store(&mut app.cfg);
-                app.save_cfg();
-                app.refresh(&ctx);
+                app.core.settings.units = Some(!imp);
+                app.core.settings.store(&mut app.core.cfg);
+                app.core.save_cfg();
+                app.core.refresh();
             }
         }
     }
@@ -673,8 +681,8 @@ fn header_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, header: Rect, th: &T
         false,
     );
     if c {
-        let cfg = app.cfg.clone();
-        app.dialog.open_with(&app.settings, app.theme, &cfg, 0);
+        let cfg = app.core.cfg.clone();
+        app.dialog.open_with(&app.core.settings, app.theme, &cfg, 0);
         app.places_menu = false;
         app.theme_menu = false;
     }
@@ -701,7 +709,7 @@ fn header_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, header: Rect, th: &T
             heading,
         );
     }
-    if let Some((msg, at)) = &app.error {
+    if let Some((msg, at)) = &app.core.error {
         if at.elapsed().as_secs() < 10 {
             balloon(
                 &ctx,
@@ -718,7 +726,7 @@ fn glossary_zone_hint(_r: Rect) {}
 // -------------------------------------------------------------------- main
 
 fn main_ui(app: &mut App, ui: &mut Ui, main: Rect, th: &Theme, now: f64) {
-    let clock12 = app.clock12();
+    let clock12 = app.core.clock12();
     if matches!(app.tab, Tab::Events | Tab::Map) {
         let events = app.tab == Tab::Events;
         let body = blue_panel(
@@ -737,9 +745,9 @@ fn main_ui(app: &mut App, ui: &mut Ui, main: Rect, th: &Theme, now: f64) {
         }
         return;
     }
-    let Some(d) = app.data.as_ref() else {
+    let Some(d) = app.core.data.as_ref() else {
         let p = ui.painter_at(main);
-        if app.loading_since.is_some() {
+        if app.core.loading_since.is_some() {
             views::message(
                 &p,
                 main,
@@ -832,7 +840,9 @@ fn fmt_temp(v: Option<f64>) -> String {
 }
 
 fn overview(app: &mut App, ui: &mut Ui, main: Rect, th: &Theme, clock12: bool) {
-    let Some(d) = app.data.as_ref() else { return };
+    let Some(d) = app.core.data.as_ref() else {
+        return;
+    };
     let p = ui.painter_at(main);
     let f = &d.f;
     let c = &f.current;
@@ -1296,7 +1306,9 @@ fn forecast_columns(
     pages: usize,
     clock12: bool,
 ) {
-    let Some(d) = app.data.as_ref() else { return };
+    let Some(d) = app.core.data.as_ref() else {
+        return;
+    };
     let f = &d.f;
     let imp = d.imperial;
     let side_w = 24.0;
@@ -1530,7 +1542,9 @@ fn forecast_columns(
 
 /// Gold-framed feature panel showing details, sun & moon, or air quality.
 fn gold_panel(app: &mut App, ui: &mut Ui, p: &egui::Painter, r: Rect, clock12: bool) {
-    let Some(d) = app.data.as_ref() else { return };
+    let Some(d) = app.core.data.as_ref() else {
+        return;
+    };
     let f = &d.f;
     let c = &f.current;
     let di = f.today_index();
@@ -1806,7 +1820,7 @@ fn text_button(
 
 /// Lower-right box: active NWS alerts (click one to open the Alerts view).
 fn alerts_panel(app: &App, ui: &mut Ui, p: &egui::Painter, r: Rect, clock12: bool) -> Option<Tab> {
-    let d = app.data.as_ref()?;
+    let d = app.core.data.as_ref()?;
     let body = blue_panel(p, r, "Weather Alerts");
     let mut y = body.top() + 18.0;
     let mut action = None;

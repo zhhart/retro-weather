@@ -3,6 +3,7 @@
 
 #[cfg(feature = "alloc-stats")]
 mod alloc_stats;
+mod app_core;
 #[cfg(feature = "alloc-stats")]
 #[global_allocator]
 static GLOBAL: alloc_stats::Counting = alloc_stats::Counting;
@@ -28,33 +29,22 @@ use eframe::egui::{
 use notify::{Note, SoundKind};
 use settings::{Action, Settings};
 use std::rc::Rc;
-use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use theme::{hex, mix, rgba, Mac, Style, Theme};
-use views::{Data, Tab};
-use weather::api::Client;
-use weather::config::{Config, Favorite};
-use weather::location::{imperial_country, maybe_us, resolve_query, Location};
-
-enum Target {
-    Query(String),
-    Loc(Location),
-}
+use views::Tab;
+use weather::config::Favorite;
 
 struct App {
+    core: app_core::Core,
     /// Shared, so per-frame code can hold a theme without deep-copying it.
     themes: Vec<Rc<Theme>>,
     theme: usize,
     applied_theme: Option<usize>,
-    cfg: Config,
-    settings: Settings,
     dialog: settings::Dialog,
-    watcher: notify::Watcher,
     toasts: notify::Toasts,
     places_menu: bool,
     map: map::MapState,
-    events: events::Events,
     /// A setting changed by dragging; saved when the mouse is released.
     settings_dirty: bool,
     map_hidden_since: Option<Instant>,
@@ -62,14 +52,6 @@ struct App {
     mac_platform: bool,
     /// Broadcast ticker text, rebuilt only when the forecast changes.
     ticker: std::cell::RefCell<(f64, f64, String)>,
-    client: Client,
-    query: String,
-    data: Option<Data>,
-    rx: Option<Receiver<Result<Data, String>>>,
-    loading_since: Option<Instant>,
-    last_fetch: Option<Instant>,
-    error: Option<(String, Instant)>,
-    notice: Option<(String, Instant)>,
     tab: Tab,
     theme_menu: bool,
     /// Desktop layout state: forecast page, hours/days, feature panel, search.
@@ -92,37 +74,26 @@ impl App {
     ) -> Self {
         setup_fonts(&cc.egui_ctx, mac);
         let themes: Vec<Rc<Theme>> = theme::for_platform(mac).into_iter().map(Rc::new).collect();
-        let cfg = Config::load();
+        let ctx = cc.egui_ctx.clone();
+        let core = app_core::Core::new(Arc::new(move || ctx.request_repaint()));
         let default_theme = if mac { "mac-aqua" } else { "xp-blue" };
         let wanted = theme_arg
-            .or(cfg.theme.clone())
+            .or(core.cfg.theme.clone())
             .unwrap_or_else(|| default_theme.into());
         let theme = themes.iter().position(|t| t.id == wanted).unwrap_or(0);
-        let settings = Settings::load(&cfg);
         let mut app = App {
+            core,
             themes,
             theme,
             applied_theme: None,
-            cfg,
-            settings,
             dialog: settings::Dialog::new(mac),
-            watcher: notify::Watcher::default(),
             toasts: notify::Toasts::default(),
             places_menu: false,
             map: map::MapState::new(),
-            events: events::Events::new(),
             settings_dirty: false,
             map_hidden_since: None,
             mac_platform: mac,
             ticker: std::cell::RefCell::new((0.0, 0.0, String::new())),
-            client: Client::new(),
-            query: String::new(),
-            data: None,
-            rx: None,
-            loading_since: None,
-            last_fetch: None,
-            error: None,
-            notice: None,
             tab: Tab::Overview,
             theme_menu: false,
             desk_page: 0,
@@ -134,13 +105,7 @@ impl App {
             stats: (Instant::now(), 0, 0),
             start: Instant::now(),
         };
-        if let Some(q) = initial {
-            app.query = q.clone();
-            app.fetch(&cc.egui_ctx, Target::Query(q));
-        } else if let Some(home) = app.cfg.home().filter(|_| app.settings.open_home) {
-            app.query = home.name.clone();
-            app.fetch(&cc.egui_ctx, Target::Loc(fav_to_loc(&home)));
-        }
+        app.core.start(initial);
         app
     }
 
@@ -153,112 +118,11 @@ impl App {
         &self.themes[self.theme]
     }
 
-    fn clock12(&self) -> bool {
-        self.settings
-            .clock12
-            .unwrap_or_else(|| self.data.as_ref().map(|d| d.imperial).unwrap_or(false))
-    }
-
-    fn current_fav(&self) -> Option<Favorite> {
-        self.data.as_ref().map(|d| loc_to_fav(&d.loc))
-    }
-
-    fn is_favorite(&self) -> bool {
-        self.current_fav()
-            .map(|c| {
-                self.cfg
-                    .favorites
-                    .iter()
-                    .any(|f| settings::same_place(f, &c))
-            })
-            .unwrap_or(false)
-    }
-
-    fn toggle_favorite(&mut self) {
-        let Some(c) = self.current_fav() else { return };
-        if let Some(i) = self
-            .cfg
-            .favorites
-            .iter()
-            .position(|f| settings::same_place(f, &c))
-        {
-            self.cfg.favorites.remove(i);
-            self.say(format!("Removed {} from favorites", c.name));
-        } else {
-            self.cfg.favorites.push(c.clone());
-            self.say(format!("Added {} to favorites", c.name));
-        }
-        self.save_cfg();
-    }
-
-    fn save_cfg(&mut self) {
-        if let Err(e) = self.cfg.save() {
-            self.say(e);
-        }
-    }
-
-    fn say(&mut self, msg: String) {
-        self.notice = Some((msg, Instant::now()));
-    }
-
-    /// Markers for the map: the current place, home and favourites (deduplicated).
-    fn map_markers(&self) -> Vec<map::Marker> {
-        let mut out: Vec<map::Marker> = Vec::new();
-        let mut push = |place: Favorite, kind: map::MarkerKind| {
-            if !out.iter().any(|m| settings::same_place(&m.place, &place)) {
-                out.push(map::Marker { place, kind });
-            }
-        };
-        if let Some(c) = self.current_fav() {
-            push(c, map::MarkerKind::Current);
-        }
-        if let Some(h) = self.cfg.home() {
-            push(h, map::MarkerKind::Home);
-        }
-        for f in &self.cfg.favorites {
-            push(f.clone(), map::MarkerKind::Favorite);
-        }
-        out
-    }
-
-    /// Where natural-event distances are measured from: the place being
-    /// viewed, else home.
-    fn here(&self) -> Option<events::Here> {
-        if let Some(d) = &self.data {
-            return Some(events::Here {
-                name: d.loc.name.clone(),
-                lat: d.loc.lat,
-                lon: d.loc.lon,
-            });
-        }
-        self.cfg.home().map(|h| events::Here {
-            name: h.name,
-            lat: h.lat,
-            lon: h.lon,
-        })
-    }
-
-    /// Imperial units for views that may show before any forecast loads.
-    fn imperial(&self) -> bool {
-        self.settings
-            .units
-            .or(self.data.as_ref().map(|d| d.imperial))
-            .unwrap_or_else(|| {
-                self.cfg
-                    .home()
-                    .map(|h| imperial_country(h.country_code.as_deref()))
-                    .unwrap_or(false)
-            })
-    }
-
-    fn save_settings(&mut self) {
-        self.settings.store(&mut self.cfg);
-        self.save_cfg();
-    }
-
     /// Centre the map on an event and switch to the Map tab.
     fn show_event_on_map(&mut self, id: &str) {
-        let Some(e) = self.events.get(id) else { return };
+        let Some(e) = self.core.events.get(id) else {
+            return;
+        };
         let pts: Vec<(f64, f64)> = e
             .fixes
             .iter()
@@ -267,80 +131,11 @@ impl App {
             .collect();
         self.map.focus(&pts);
         self.map.selected_event = Some(id.to_string());
-        if !self.settings.map_events {
-            self.settings.map_events = true;
-            self.save_settings();
+        if !self.core.settings.map_events {
+            self.core.settings.map_events = true;
+            self.core.save_settings();
         }
         self.tab = Tab::Map;
-    }
-
-    /// Download natural events when due and announce new ones nearby.
-    fn events_tick(&mut self, ctx: &egui::Context, now: f64) {
-        if self.events.due(self.settings.events_refresh_mins) {
-            let client = self.client.clone();
-            self.events.fetch(ctx, &client);
-        }
-        let fresh = self.events.poll();
-        if fresh.is_empty() || !self.settings.events_notify {
-            return;
-        }
-        let mut places: Vec<Favorite> = Vec::new();
-        if let Some(h) = self.cfg.home() {
-            places.push(h);
-        }
-        for f in &self.cfg.favorites {
-            if !places.iter().any(|p| settings::same_place(p, f)) {
-                places.push(f.clone());
-            }
-        }
-        let km = self.settings.events_notify_km as f64;
-        let imperial = self.imperial();
-        let mut notes = Vec::new();
-        for e in &fresh {
-            if !self.settings.event_shown(&e.category) {
-                continue;
-            }
-            let best = places
-                .iter()
-                .map(|p| (p, weather::eonet::event_distance_km(e, p.lat, p.lon)))
-                .min_by(|a, b| a.1.total_cmp(&b.1));
-            if let Some((p, _)) = best.filter(|(_, d)| *d <= km) {
-                let place = p.name.split(',').next().unwrap_or("").trim().to_string();
-                let body = format!(
-                    "{} ({} away)",
-                    e.title,
-                    weather::eonet::distance_text(e, p.lat, p.lon, imperial)
-                );
-                notes.push(Note {
-                    title: format!("New {} near {place}", singular(e.category_name())),
-                    body,
-                    severe: false,
-                    is_alert: false,
-                    event: Some(e.id.clone()),
-                });
-            }
-        }
-        let extra = notes.len().saturating_sub(3);
-        notes.truncate(3);
-        if extra > 0 {
-            notes.push(Note {
-                title: format!("{extra} more natural events nearby"),
-                body: "Open the Natural Events tab to see them all.".into(),
-                severe: false,
-                is_alert: false,
-                event: Some(String::new()),
-            });
-        }
-        let s = self.settings.clone();
-        let style = self.th().style;
-        for n in notes {
-            self.deliver(n, &s, style, now);
-        }
-    }
-
-    fn go_to(&mut self, ctx: &egui::Context, f: &Favorite) {
-        self.query = f.name.clone();
-        self.fetch(ctx, Target::Loc(fav_to_loc(f)));
     }
 
     /// Deliver a notification according to the given settings.
@@ -353,7 +148,7 @@ impl App {
         }
         if s.delivery.system() {
             if let Err(e) = notify::send_native(&note.title, &note.body, note.severe) {
-                self.say(e);
+                self.core.say(e);
             }
         }
         if s.sound {
@@ -371,115 +166,10 @@ impl App {
         }
     }
 
-    fn fetch(&mut self, ctx: &egui::Context, target: Target) {
-        let (tx, rx) = channel();
-        let client = self.client.clone();
-        let units = self.settings.units;
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let res = (|| -> Result<Data, String> {
-                let loc = match target {
-                    Target::Query(q) => {
-                        if q.trim().is_empty() {
-                            return Err("Type a city, ZIP code, or coordinates first.".into());
-                        }
-                        resolve_query(&client, &q)?
-                    }
-                    Target::Loc(l) => l,
-                };
-                let imperial =
-                    units.unwrap_or_else(|| imperial_country(loc.country_code.as_deref()));
-                let us = maybe_us(&loc);
-                let (fc, aq, al) = std::thread::scope(|s| {
-                    let aq = s.spawn(|| client.air_quality(loc.lat, loc.lon));
-                    let al = us.then(|| s.spawn(|| client.nws_alerts(loc.lat, loc.lon)));
-                    let fc = client.forecast(loc.lat, loc.lon, imperial, 16);
-                    let aq = aq.join().unwrap_or_else(|_| Err("worker failed".into()));
-                    let al = al.map(|h| h.join().unwrap_or_else(|_| Err("worker failed".into())));
-                    (fc, aq, al)
-                });
-                let (f, _) = fc?;
-                Ok(Data {
-                    loc,
-                    imperial,
-                    f,
-                    aq: aq.map(|a| a.0),
-                    alerts: al.map(|r| r.map(|a| a.0)),
-                    fetched_unix: weather::util::now_unix(),
-                })
-            })();
-            let _ = tx.send(res);
-            ctx.request_repaint();
-        });
-        self.rx = Some(rx);
-        self.loading_since = Some(Instant::now());
-    }
-
-    fn poll(&mut self, now: f64) {
-        let Some(rx) = &self.rx else { return };
-        if let Ok(res) = rx.try_recv() {
-            self.rx = None;
-            self.loading_since = None;
-            self.last_fetch = Some(Instant::now());
-            match res {
-                Ok(d) => {
-                    self.query = d.loc.name.clone();
-                    self.error = None;
-                    let notes = self.watcher.check(&d, &self.settings);
-                    self.data = Some(d);
-                    self.ticker.replace((0.0, 0.0, String::new()));
-                    // The previous forecast and response buffers were just freed.
-                    mem::trim();
-                    let s = self.settings.clone();
-                    let style = self.th().style;
-                    for n in notes {
-                        self.deliver(n, &s, style, now);
-                    }
-                }
-                Err(e) => self.error = Some((e.replace(" (try --search)", ""), Instant::now())),
-            }
-        }
-    }
-
-    fn refresh(&mut self, ctx: &egui::Context) {
-        if let Some(d) = &self.data {
-            let loc = d.loc.clone();
-            self.fetch(ctx, Target::Loc(loc));
-        } else {
-            let q = self.query.clone();
-            self.fetch(ctx, Target::Query(q));
-        }
-    }
-
-    fn save_home(&mut self) {
-        let Some(c) = self.current_fav() else { return };
-        self.cfg.set_home(Some(&c));
-        self.say(format!("{} is now your home location", c.name));
-        self.save_cfg();
-    }
-
     fn set_theme(&mut self, i: usize) {
         self.theme = i;
-        self.cfg.theme = Some(self.themes[i].id.to_string());
-        let _ = self.cfg.save();
-    }
-}
-
-fn fav_to_loc(f: &Favorite) -> Location {
-    Location {
-        name: f.name.clone(),
-        lat: f.lat,
-        lon: f.lon,
-        country_code: f.country_code.clone(),
-    }
-}
-
-fn loc_to_fav(l: &Location) -> Favorite {
-    Favorite {
-        name: l.name.clone(),
-        lat: l.lat,
-        lon: l.lon,
-        country_code: l.country_code.clone(),
+        self.core.cfg.theme = Some(self.themes[i].id.to_string());
+        let _ = self.core.cfg.save();
     }
 }
 
@@ -672,7 +362,7 @@ fn mac_chrome(app: &mut App, ui: &mut Ui, full: Rect, maximized: bool) -> Rect {
     let p = ui.painter().clone();
     let ctx = ui.ctx().clone();
     let era = th.mac;
-    let title = match &app.data {
+    let title = match &app.core.data {
         Some(d) => d.loc.name.clone(),
         None => "Weather".to_string(),
     };
@@ -844,8 +534,8 @@ fn mac_chrome(app: &mut App, ui: &mut Ui, full: Rect, maximized: bool) -> Rect {
         shadow,
     );
     if th.style == Style::Broadcast {
-        if let Some(d) = &app.data {
-            let clock = views::local_clock(d, app.clock12(), true);
+        if let Some(d) = &app.core.data {
+            let clock = views::local_clock(d, app.core.clock12(), true);
             text(
                 &p,
                 Pos2::new(title_rect.right() - 14.0, cy),
@@ -890,7 +580,7 @@ fn window_chrome(app: &mut App, ui: &mut Ui, full: Rect, maximized: bool) -> Rec
     }
     let th = app.th_rc();
     let p = ui.painter().clone();
-    let title = match &app.data {
+    let title = match &app.core.data {
         Some(d) => format!("Weather - {}", d.loc.name),
         None => "Weather".to_string(),
     };
@@ -1082,8 +772,8 @@ fn window_chrome(app: &mut App, ui: &mut Ui, full: Rect, maximized: bool) -> Rec
 
     // Broadcast themes show a big station-style clock in the title bar.
     if th.style == Style::Broadcast {
-        if let Some(d) = &app.data {
-            let clock = views::local_clock(d, app.clock12(), true);
+        if let Some(d) = &app.core.data {
+            let clock = views::local_clock(d, app.core.clock12(), true);
             text(
                 &p,
                 Pos2::new(min_r.left() - 14.0, title_rect.center().y),
@@ -1299,7 +989,13 @@ fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
         + 10.0;
     let field_w = (rect.right() - x - fixed).clamp(120.0, 340.0);
     let fr = Rect::from_min_size(Pos2::new(x, y), Vec2::new(field_w, h));
-    let resp = draw::text_field(ui, fr, &th, &mut app.query, "City, ZIP code, or lat,lon");
+    let resp = draw::text_field(
+        ui,
+        fr,
+        &th,
+        &mut app.core.query,
+        "City, ZIP code, or lat,lon",
+    );
     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     x = fr.right() + gap;
     let mut place = |w: f32| {
@@ -1309,14 +1005,14 @@ fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
     };
     let go_r = place(w_go);
     if draw::button(ui, go_r, Id::new("go"), "Go", &th, Btn::Go).clicked() || enter {
-        let q = app.query.clone();
-        app.fetch(&ctx, Target::Query(q));
+        let q = app.core.query.clone();
+        app.core.fetch(app_core::Target::Query(q));
     }
     let star_r = place(w_star);
-    let fav = app.is_favorite();
+    let fav = app.core.is_favorite();
     let star = draw::icon_button(ui, star_r, Id::new("fav-star"), "", Icon::Star(fav), &th);
     if star.clicked() {
-        app.toggle_favorite();
+        app.core.toggle_favorite();
     }
     glossary_hint(star_r, if fav { "fav-remove" } else { "fav-add" });
     let places_r = place(w_places);
@@ -1326,20 +1022,21 @@ fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
     }
     let refresh_r = place(w_refresh);
     if draw::icon_button(ui, refresh_r, Id::new("refresh"), "", Icon::Refresh, &th).clicked() {
-        app.refresh(&ctx);
+        app.core.refresh();
     }
     glossary_hint(refresh_r, "refresh");
     let imp = app
+        .core
         .settings
         .units
-        .unwrap_or_else(|| app.data.as_ref().map(|d| d.imperial).unwrap_or(false));
+        .unwrap_or_else(|| app.core.data.as_ref().map(|d| d.imperial).unwrap_or(false));
     let ul = if imp { "°F → °C" } else { "°C → °F" };
     if draw::button(ui, place(w_units), Id::new("units"), ul, &th, Btn::Normal).clicked() {
-        app.settings.units = Some(!imp);
-        app.settings.store(&mut app.cfg);
-        app.save_cfg();
-        if app.data.is_some() {
-            app.refresh(&ctx);
+        app.core.settings.units = Some(!imp);
+        app.core.settings.store(&mut app.core.cfg);
+        app.core.save_cfg();
+        if app.core.data.is_some() {
+            app.core.refresh();
         }
     }
     if draw::icon_button(
@@ -1352,8 +1049,8 @@ fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
     )
     .clicked()
     {
-        let cfg = app.cfg.clone();
-        app.dialog.open_with(&app.settings, app.theme, &cfg, 0);
+        let cfg = app.core.cfg.clone();
+        app.dialog.open_with(&app.core.settings, app.theme, &cfg, 0);
         app.places_menu = false;
         app.theme_menu = false;
     }
@@ -1392,7 +1089,7 @@ fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
     }
 
     // Error balloon under the search box, XP notification style.
-    if let Some((msg, at)) = &app.error {
+    if let Some((msg, at)) = &app.core.error {
         if at.elapsed() < Duration::from_secs(10) {
             balloon(
                 ui.ctx(),
@@ -1538,9 +1235,9 @@ enum PlaceRow {
 
 fn places_menu(app: &mut App, ctx: &egui::Context, pos: Pos2, button: Rect) {
     let th = app.th_rc();
-    let cur = app.current_fav();
+    let cur = app.core.current_fav();
     let mut rows = vec![PlaceRow::Heading("Home")];
-    match app.cfg.home() {
+    match app.core.cfg.home() {
         Some(h) => {
             let here = cur
                 .as_ref()
@@ -1551,10 +1248,10 @@ fn places_menu(app: &mut App, ctx: &egui::Context, pos: Pos2, button: Rect) {
         None => rows.push(PlaceRow::Note("No home set yet".into())),
     }
     rows.push(PlaceRow::Heading("Favorites"));
-    if app.cfg.favorites.is_empty() {
+    if app.core.cfg.favorites.is_empty() {
         rows.push(PlaceRow::Note("Click the star to add favorites".into()));
     }
-    for f in &app.cfg.favorites {
+    for f in &app.core.cfg.favorites {
         let here = cur
             .as_ref()
             .map(|c| settings::same_place(c, f))
@@ -1563,7 +1260,7 @@ fn places_menu(app: &mut App, ctx: &egui::Context, pos: Pos2, button: Rect) {
     }
     rows.push(PlaceRow::Separator);
     if cur.is_some() {
-        if app.is_favorite() {
+        if app.core.is_favorite() {
             rows.push(PlaceRow::Command(
                 "Remove current location from favorites",
                 Icon::Star(false),
@@ -1723,15 +1420,15 @@ fn places_menu(app: &mut App, ctx: &egui::Context, pos: Pos2, button: Rect) {
         });
     let mut close = false;
     if let Some(f) = chosen {
-        app.go_to(ctx, &f);
+        app.core.go_to(&f);
         close = true;
     }
     match command {
-        1 => app.toggle_favorite(),
-        2 => app.save_home(),
+        1 => app.core.toggle_favorite(),
+        2 => app.core.save_home(),
         3 => {
-            let cfg = app.cfg.clone();
-            app.dialog.open_with(&app.settings, app.theme, &cfg, 1);
+            let cfg = app.core.cfg.clone();
+            app.dialog.open_with(&app.core.settings, app.theme, &cfg, 1);
         }
         _ => {}
     }
@@ -1946,12 +1643,13 @@ fn status_bar(app: &App, ui: &mut Ui, rect: Rect, now: f64) {
     let th = app.th();
     let p = ui.painter_at(rect);
     if th.ticker {
-        if let Some(d) = &app.data {
-            if app.loading_since.is_some() {
+        if let Some(d) = &app.core.data {
+            if app.core.loading_since.is_some() {
                 views::ticker(&p, rect, th, "Retrieving the latest forecast data...", now);
             } else {
                 let mut cache = app.ticker.borrow_mut();
                 let ev_at = app
+                    .core
                     .events
                     .feed
                     .as_ref()
@@ -1959,11 +1657,11 @@ fn status_bar(app: &App, ui: &mut Ui, rect: Rect, now: f64) {
                     .unwrap_or(0.0);
                 if cache.0 != d.fetched_unix || cache.1 != ev_at || cache.2.is_empty() {
                     let mut msg = views::ticker_text(d);
-                    let near = app.events.nearby(
-                        &app.settings,
+                    let near = app.core.events.nearby(
+                        &app.core.settings,
                         d.loc.lat,
                         d.loc.lon,
-                        app.settings.events_radius_km as f64,
+                        app.core.settings.events_radius_km as f64,
                     );
                     for (e, _) in near.iter().take(3) {
                         let mut item = format!(
@@ -2011,7 +1709,7 @@ fn status_bar(app: &App, ui: &mut Ui, rect: Rect, now: f64) {
         let pos = Pos2::new(pr.left() + 6.0, pr.center().y);
         match i {
             0 => {
-                if app.loading_since.is_some() {
+                if app.core.loading_since.is_some() {
                     let tr = text(
                         &p,
                         pos,
@@ -2029,7 +1727,7 @@ fn status_bar(app: &App, ui: &mut Ui, rect: Rect, now: f64) {
                     if bar.width() > 30.0 {
                         draw::progress(&p, bar, th, now);
                     }
-                } else if let Some((n, at)) = &app.notice {
+                } else if let Some((n, at)) = &app.core.notice {
                     if at.elapsed() < Duration::from_secs(5) {
                         text(
                             &p,
@@ -2067,14 +1765,14 @@ fn status_bar(app: &App, ui: &mut Ui, rect: Rect, now: f64) {
                 }
             }
             1 => {
-                if let Some(d) = &app.data {
+                if let Some(d) = &app.core.data {
                     let age = ((weather::util::now_unix() - d.fetched_unix) / 60.0).floor();
                     let mut s = if age < 1.0 {
                         "Updated just now".to_string()
                     } else {
                         format!("Updated {age:.0} min ago")
                     };
-                    match (app.settings.refresh_mins, app.last_fetch) {
+                    match (app.core.settings.refresh_mins, app.core.last_fetch) {
                         (0, _) => s.push_str("  ·  auto refresh off"),
                         (m, Some(t)) => {
                             let left = (m as f64 * 60.0 - t.elapsed().as_secs_f64()).max(0.0);
@@ -2095,7 +1793,7 @@ fn status_bar(app: &App, ui: &mut Ui, rect: Rect, now: f64) {
                 }
             }
             _ => {
-                let s = match &app.data {
+                let s = match &app.core.data {
                     Some(d) => format!(
                         "{:.3}, {:.3}  ·  Open-Meteo · CAMS · NOAA/NWS",
                         d.loc.lat, d.loc.lon
@@ -2138,7 +1836,12 @@ fn status_bar(app: &App, ui: &mut Ui, rect: Rect, now: f64) {
 fn tab_area(app: &mut App, ui: &mut Ui, rect: Rect, now: f64) {
     let th = app.th_rc();
     let tab_h = 24.0;
-    let n_alerts = app.data.as_ref().map(|d| d.alert_list().len()).unwrap_or(0);
+    let n_alerts = app
+        .core
+        .data
+        .as_ref()
+        .map(|d| d.alert_list().len())
+        .unwrap_or(0);
     let alerts_label = if n_alerts > 0 {
         format!("Alerts ({n_alerts})")
     } else {
@@ -2259,7 +1962,7 @@ fn tab_area(app: &mut App, ui: &mut Ui, rect: Rect, now: f64) {
     }
 
     let content = page.shrink(12.0);
-    let clock12 = app.clock12();
+    let clock12 = app.core.clock12();
     if app.tab == Tab::Events {
         events_tab(app, ui, content, &th, now);
         return;
@@ -2269,15 +1972,15 @@ fn tab_area(app: &mut App, ui: &mut Ui, rect: Rect, now: f64) {
         return;
     }
     let mut content = content;
-    if app.tab == Tab::Overview && app.loading_since.is_none() {
+    if app.tab == Tab::Overview && app.core.loading_since.is_none() {
         if let Some(b) = events_banner(app, ui, content, &th) {
             content.min.y = b.bottom() + 8.0;
         }
     }
-    match &app.data {
+    match &app.core.data {
         None => {
             let p = ui.painter_at(content);
-            if app.loading_since.is_some() {
+            if app.core.loading_since.is_some() {
                 views::message(
                     &p,
                     content,
@@ -2322,55 +2025,41 @@ fn tab_area(app: &mut App, ui: &mut Ui, rect: Rect, now: f64) {
     }
 }
 
-fn singular(category: &str) -> String {
-    let c = category.to_lowercase();
-    match c.as_str() {
-        "wildfires" => "wildfire".into(),
-        "severe storms" => "severe storm".into(),
-        "volcanoes" => "volcano".into(),
-        "floods" => "flood".into(),
-        "earthquakes" => "earthquake".into(),
-        "landslides" => "landslide".into(),
-        "temperature extremes" => "temperature extreme".into(),
-        "man-made" => "man-made event".into(),
-        _ => format!("{c} event"),
-    }
-}
-
 fn events_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme, now: f64) {
-    let here = app.here();
-    let imperial = app.imperial();
-    let clock12 = app.clock12();
-    let mut s = app.settings.clone();
+    let here = app.core.here();
+    let imperial = app.core.imperial();
+    let clock12 = app.core.clock12();
+    let mut s = app.core.settings.clone();
     let act = app
+        .core
         .events
         .show(ui, rect, th, &mut s, here.as_ref(), imperial, clock12, now);
-    if s != app.settings {
-        app.settings = s;
-        app.save_settings();
+    if s != app.core.settings {
+        app.core.settings = s;
+        app.core.save_settings();
     }
     match act {
         Some(events::EvAction::ShowOnMap(id)) => app.show_event_on_map(&id),
         Some(events::EvAction::Refresh) => {
-            let client = app.client.clone();
-            app.events.fetch(ui.ctx(), &client);
+            app.core.refresh_events();
         }
         Some(events::EvAction::SettingsChanged) | None => {}
     }
 }
 
 fn map_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) {
-    let markers = app.map_markers();
-    let client = app.client.clone();
-    let imperial = app.imperial();
-    let evs: Vec<&weather::eonet::Event> = if app.settings.map_events {
-        app.events
+    let markers = app.core.map_markers();
+    let client = app.core.client.clone();
+    let imperial = app.core.imperial();
+    let evs: Vec<&weather::eonet::Event> = if app.core.settings.map_events {
+        app.core
+            .events
             .feed
             .as_ref()
             .map(|f| {
                 f.events
                     .iter()
-                    .filter(|e| app.settings.event_shown(&e.category))
+                    .filter(|e| app.core.settings.event_shown(&e.category))
                     .collect()
             })
             .unwrap_or_default()
@@ -2378,8 +2067,8 @@ fn map_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) {
         Vec::new()
     };
     let mut opts = map::Layers {
-        events: app.settings.map_events,
-        radar_opacity: app.settings.radar_opacity,
+        events: app.core.settings.map_events,
+        radar_opacity: app.core.settings.radar_opacity,
     };
     let before = opts;
     let action = app
@@ -2387,22 +2076,22 @@ fn map_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) {
         .show(ui, rect, th, &client, &markers, &evs, &mut opts, imperial);
     drop(evs);
     if opts != before {
-        app.settings.map_events = opts.events;
-        app.settings.radar_opacity = opts.radar_opacity;
+        app.core.settings.map_events = opts.events;
+        app.core.settings.radar_opacity = opts.radar_opacity;
         // Saved when the slider is released, not on every drag step.
         if !ui.ctx().input(|i| i.pointer.any_down()) || opts.events != before.events {
-            app.save_settings();
+            app.core.save_settings();
         } else {
             app.settings_dirty = true;
         }
     } else if app.settings_dirty && !ui.ctx().input(|i| i.pointer.any_down()) {
         app.settings_dirty = false;
-        app.save_settings();
+        app.core.save_settings();
     }
     match action {
-        Some(map::Action::Go(f)) => app.go_to(&ui.ctx().clone(), &f),
+        Some(map::Action::Go(f)) => app.core.go_to(&f),
         Some(map::Action::EventDetails(id)) => {
-            app.events.select(id);
+            app.core.events.select(id);
             app.tab = Tab::Events;
         }
         None => {}
@@ -2413,11 +2102,12 @@ fn map_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) {
 /// Returns its rect when shown.
 fn events_banner(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) -> Option<Rect> {
     let (lat, lon, imperial) = app
+        .core
         .data
         .as_ref()
         .map(|d| (d.loc.lat, d.loc.lon, d.imperial))?;
-    let km = app.settings.events_radius_km as f64;
-    let near = app.events.nearby(&app.settings, lat, lon, km);
+    let km = app.core.settings.events_radius_km as f64;
+    let near = app.core.events.nearby(&app.core.settings, lat, lon, km);
     let (first, _) = *near.first()?;
     let n = near.len();
     let r = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 34.0));
@@ -2435,7 +2125,7 @@ fn events_banner(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) -> Option<R
     } else {
         Color32::BLACK
     };
-    let radius = events::radius_text(app.settings.events_radius_km, imperial);
+    let radius = events::radius_text(app.core.settings.events_radius_km, imperial);
     let head = if n == 1 {
         format!("1 natural event within {radius}:")
     } else {
@@ -2488,10 +2178,10 @@ fn events_banner(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) -> Option<R
     }
     if resp.clicked() {
         let id = first.id.clone();
-        app.events.select(id);
-        if !app.settings.events_near {
-            app.settings.events_near = true;
-            app.save_settings();
+        app.core.events.select(id);
+        if !app.core.settings.events_near {
+            app.core.settings.events_near = true;
+            app.core.save_settings();
         }
         app.tab = Tab::Events;
     }
@@ -2571,25 +2261,23 @@ impl eframe::App for App {
                 self.stats = (Instant::now(), 0, self.stats.2);
             }
         }
-        self.poll(now);
-        self.events_tick(ctx, now);
+        let up = self.core.tick();
+        if up.data_changed {
+            self.ticker.replace((0.0, 0.0, String::new()));
+        }
+        if !up.notes.is_empty() {
+            let s = self.core.settings.clone();
+            let style = self.th().style;
+            for n in up.notes {
+                self.deliver(n, &s, style, now);
+            }
+        }
         if self.applied_theme != Some(self.theme) {
             apply_visuals(ctx, self.th());
             self.applied_theme = Some(self.theme);
         }
-        glossary::set_enabled(self.settings.tooltips);
+        glossary::set_enabled(self.core.settings.tooltips);
         icons::set_icons(self.th().icons);
-        let refresh = self.settings.refresh_mins;
-        if refresh > 0
-            && self.rx.is_none()
-            && self.data.is_some()
-            && self
-                .last_fetch
-                .map(|t| t.elapsed() > Duration::from_secs(refresh as u64 * 60))
-                .unwrap_or(false)
-        {
-            self.refresh(ctx);
-        }
         // F5 / Cmd-R (Ctrl-R) refresh; Cmd-, (Ctrl-,) opens settings; Cmd-W closes.
         let (refresh_key, prefs_key, close_key) = ctx.input(|i| {
             let cmd = i.modifiers.command;
@@ -2600,11 +2288,12 @@ impl eframe::App for App {
             )
         });
         if refresh_key {
-            self.refresh(ctx);
+            self.core.refresh();
         }
         if prefs_key && !self.dialog.open {
-            let cfg = self.cfg.clone();
-            self.dialog.open_with(&self.settings, self.theme, &cfg, 0);
+            let cfg = self.core.cfg.clone();
+            self.dialog
+                .open_with(&self.core.settings, self.theme, &cfg, 0);
         }
         if close_key && self.mac_platform {
             ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -2638,7 +2327,7 @@ impl eframe::App for App {
                 let client = window_chrome(self, ui, full, maximized);
 
                 let tb = Rect::from_min_size(client.min, Vec2::new(client.width(), 40.0));
-                let status_h = if self.th().ticker && self.data.is_some() {
+                let status_h = if self.th().ticker && self.core.data.is_some() {
                     30.0
                 } else {
                     24.0
@@ -2656,8 +2345,8 @@ impl eframe::App for App {
                 let pane_w = if body.width() > 820.0 { 250.0 } else { 0.0 };
                 if pane_w > 0.0 {
                     let pane = Rect::from_min_size(body.min, Vec2::new(pane_w, body.height()));
-                    let clock12 = self.clock12();
-                    views::task_pane(ui, pane, self.th(), self.data.as_ref(), clock12);
+                    let clock12 = self.core.clock12();
+                    views::task_pane(ui, pane, self.th(), self.core.data.as_ref(), clock12);
                 }
                 let mut main = Rect::from_min_max(
                     Pos2::new(body.left() + pane_w + 10.0, body.top() + 10.0),
@@ -2673,9 +2362,9 @@ impl eframe::App for App {
                         ui,
                         banner,
                         kind,
-                        self.data.as_ref(),
+                        self.core.data.as_ref(),
                         t,
-                        self.clock12(),
+                        self.core.clock12(),
                         frame,
                     );
                     main.min.y = banner.bottom() + 8.0;
@@ -2705,7 +2394,7 @@ impl eframe::App for App {
 
         // Settings dialog
         if self.dialog.open {
-            let cur = self.current_fav();
+            let cur = self.core.current_fav();
             let actions = self.dialog.show(ctx, &th, &self.themes, cur.as_ref());
             for a in actions {
                 self.handle_dialog(ctx, a, now);
@@ -2728,7 +2417,7 @@ impl eframe::App for App {
             Some(notify::ToastClick::OpenEvent(id)) => {
                 self.tab = Tab::Events;
                 if !id.is_empty() {
-                    self.events.select(id);
+                    self.core.events.select(id);
                 }
                 self.dialog.open = false;
             }
@@ -2736,10 +2425,10 @@ impl eframe::App for App {
         }
 
         let blocked = self.dialog.open || self.places_menu || self.theme_menu;
-        glossary::show(ctx, &th, self.settings.tooltips, blocked);
+        glossary::show(ctx, &th, self.core.settings.tooltips, blocked);
 
-        if self.loading_since.is_some()
-            || (self.th().ticker && self.data.is_some())
+        if self.core.loading_since.is_some()
+            || (self.th().ticker && self.core.data.is_some())
             || self.toasts.is_active()
         {
             ctx.request_repaint();
@@ -2753,17 +2442,17 @@ impl App {
     fn handle_dialog(&mut self, ctx: &egui::Context, a: Action, now: f64) {
         match a {
             Action::Ok | Action::Apply => {
-                let units_changed = self.dialog.draft.units != self.settings.units;
-                self.settings = self.dialog.draft.clone();
-                self.cfg.favorites = self.dialog.favorites.clone();
-                self.cfg.set_home(self.dialog.home.as_ref());
+                let units_changed = self.dialog.draft.units != self.core.settings.units;
+                self.core.settings = self.dialog.draft.clone();
+                self.core.cfg.favorites = self.dialog.favorites.clone();
+                self.core.cfg.set_home(self.dialog.home.as_ref());
                 if self.dialog.theme != self.theme {
                     self.set_theme(self.dialog.theme);
                 }
-                self.settings.store(&mut self.cfg);
-                self.save_cfg();
-                if units_changed && self.data.is_some() {
-                    self.refresh(ctx);
+                self.core.settings.store(&mut self.core.cfg);
+                self.core.save_cfg();
+                if units_changed && self.core.data.is_some() {
+                    self.core.refresh();
                 }
                 if matches!(a, Action::Ok) {
                     self.dialog.open = false;
@@ -2781,7 +2470,7 @@ impl App {
                     event: None,
                 };
                 if s.delivery == settings::Delivery::Off {
-                    self.say("Notifications are turned off".into());
+                    self.core.say("Notifications are turned off".into());
                 }
                 self.deliver(note, &s, style, now);
             }
@@ -2815,7 +2504,7 @@ impl App {
                 }
             }
             Action::AddCurrentFavorite => {
-                if let Some(c) = self.current_fav() {
+                if let Some(c) = self.core.current_fav() {
                     if !self
                         .dialog
                         .favorites
@@ -2826,7 +2515,7 @@ impl App {
                     }
                 }
             }
-            Action::SetCurrentHome => self.dialog.home = self.current_fav(),
+            Action::SetCurrentHome => self.dialog.home = self.core.current_fav(),
         }
     }
 }

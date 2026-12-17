@@ -156,12 +156,12 @@ impl Events {
         }
     }
 
-    pub fn fetch(&mut self, ctx: &egui::Context, client: &Client) {
+    pub fn fetch(&mut self, wake: crate::app_core::Wake, client: &Client) {
         if self.rx.is_some() {
             return;
         }
         let (tx, rx) = channel();
-        let (client, ctx) = (client.clone(), ctx.clone());
+        let client = client.clone();
         std::thread::Builder::new()
             .name("eonet".into())
             .spawn(move || {
@@ -170,7 +170,7 @@ impl Events {
                     eonet::save_cache(f);
                 }
                 let _ = tx.send(res);
-                ctx.request_repaint();
+                wake();
             })
             .ok();
         self.rx = Some(rx);
