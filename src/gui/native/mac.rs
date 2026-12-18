@@ -865,8 +865,19 @@ fn fit_columns(tv: &NSTableView, d: &TableData, width: f64) {
             .map(|(w, c)| w + extra * c.width.max(1.0) as f64 / total_hint)
             .collect()
     } else {
-        let k = (avail / total_need).max(0.3);
-        need.iter().map(|w| (w * k).max(28.0)).collect()
+        // Too narrow: cap the widest columns first so short (numeric)
+        // columns keep their full width.
+        let fits = |cap: f64| need.iter().map(|w| w.min(cap)).sum::<f64>() <= avail;
+        let (mut lo, mut hi) = (28.0, need.iter().cloned().fold(28.0, f64::max));
+        for _ in 0..24 {
+            let mid = (lo + hi) / 2.0;
+            if fits(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        need.iter().map(|w| w.min(lo).max(28.0)).collect()
     };
     let cols = tv.tableColumns();
     let off = if d.icon > 0.0 { 1 } else { 0 };

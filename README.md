@@ -2,15 +2,61 @@
 
 A lightweight weather app written in Rust, in two forms that share one data layer:
 
-- `weather`: terminal app (~1.9 MB)
-- `weather-gui`: desktop app for Windows, macOS and Linux (~7.5 MB) with retro skeuomorphic themes
+- `weather`: terminal app (~2 MB)
+- `weather-gui`: desktop app for Windows, macOS and Linux (~6-8 MB). It opens in the **System look**,
+  built from the operating system's own controls, and offers retro skeuomorphic themes as an option
 
-No API key or account needed. Windows and Linux builds use Windows-era and TV-broadcast themes; the
-macOS build uses classic Mac OS / Mac OS X / macOS-era themes and the TV-broadcast themes.
+No API key or account needed.
 
-![XP Blue theme](screenshots/xp-blue-overview.png)
+![System look on Windows 11](screenshots/system-windows-overview.png)
 
 ## Desktop app (`weather-gui`)
+
+### System look (default)
+
+The System look uses each platform's own toolkit instead of drawing its own widgets:
+
+| Platform | Built with | Details |
+|---|---|---|
+| Windows 10 / 11 | Win32 and common controls | OS title bar, Mica sidebar (solid fallback on Windows 10 or when transparency is off), Segoe Fluent Icons, Windows 11 style buttons, fields, check boxes, combo boxes, sliders and list views |
+| macOS 11+ | AppKit | Vibrant source-list sidebar with SF Symbols, unified toolbar (places menu, favorite, refresh, search), menu bar, a separate Settings window (⌘,) |
+| Linux | GTK 4.14 / libadwaita 1.5 | Adaptive sidebar, header bar, Adwaita icons, toasts and banners |
+
+On every platform it:
+
+- follows the system light / dark mode (Settings > Appearance can force Light or Dark) and the
+  system accent colour
+- keeps a sidebar with Overview, Hourly, 16-Day, Air Quality, Alerts, Map and Natural Events
+  (and Settings on Windows and Linux), with badges for active alerts and nearby events
+- sends system notifications by default, with the system's default sound; in-window pop-ups are
+  styled like the system's own and can be chosen instead (or as well) in Settings
+- honours the system's reduce-motion setting (the holiday scene stops animating)
+
+Keyboard: Ctrl+F / ⌘F search, Ctrl+R / F5 / ⌘R refresh, Ctrl+, / ⌘, settings; ⌘1-⌘7 switch pages
+on macOS.
+
+**Holiday scenes in the System look.** From November 1 to January 31, Settings > Appearance >
+Holiday scene puts one of the animated holiday scenes (Front Yard, Living Room, Fireside, see
+below) in a banner above every page and adds festive touches to the sidebar (a snowflake and a
+greeting tinted to match the scene). Outside those dates the setting is greyed out and no scene shows.
+
+![System look on macOS](screenshots/system-macos-overview.png)
+![System look on Windows 11, dark mode with the Front Yard holiday scene](screenshots/system-windows-holiday-dark.png)
+![System look on Linux (GTK 4 / libadwaita), dark mode with the Front Yard holiday scene](screenshots/system-linux-holiday-dark.png)
+![Map with radar in the System look on macOS, dark mode](screenshots/system-macos-map-dark.png)
+![Settings window on macOS](screenshots/system-macos-settings.png)
+
+On Linux the System look is a separate program, `weather-gui-gtk`, shipped next to `weather-gui`.
+`weather-gui` starts it when it is present; if GTK 4.14 / libadwaita 1.5 are missing it falls back
+to a retro theme.
+
+### Retro themes
+
+Choose a theme in Settings > Appearance > Theme (or with `--theme`); the app restarts in that
+theme. Pick "System (native look)" there to go back. `WEATHER_RETRO=1` starts the retro app
+regardless of the saved theme.
+
+![XP Blue theme](screenshots/xp-blue-overview.png)
 
 Every widget is hand-painted (gradients, glossy buttons, 3D bevels, vector weather icons), so the
 look is the same on Windows, macOS and Linux. The window draws its own title bar and frame: drag the
@@ -34,7 +80,7 @@ macOS:
 |---|---|
 | Classic Mac OS | Platinum (Mac OS 8-9): striped title bar, close/zoom/collapse boxes, outlined buttons with the heavy default ring, barber-pole progress, Mac-palette pixel icons |
 | Mac OS X | Aqua Blue and Aqua Graphite (10.0-10.4): pinstripes, gel buttons, glossy traffic lights, blue barber pole; Leopard (10.5-10.9): unified grey title bar and toolbar, blue-grey source list |
-| Modern macOS | Yosemite (10.10-10.15) and Big Sur (11+): flat controls, vibrant sidebar, segmented controls, flat SF Symbols-style icons |
+| Modern macOS | Yosemite (10.10-10.15): flat controls, vibrant sidebar, segmented controls, flat icons (the Big Sur theme was replaced by the System look) |
 | TV weather broadcast style | Weather Desktop 2007, Local Forecast 2000s, Local Forecast 90s |
 | Holiday scenes | Holiday Front Yard, Holiday Living Room, Holiday Fireside |
 
@@ -56,7 +102,8 @@ Back and Next) and a Weather Alerts box. It shows the same data and settings as 
 
 ![Weather Desktop 2007 theme](screenshots/desktop-2007-overview.png)
 
-**Holiday scenes.** Three festive themes put an animated scene above the forecast views:
+**Holiday scenes.** Three festive themes put an animated scene above the forecast views (the same
+scenes are available in the System look from November 1 to January 31):
 
 - Holiday Front Yard: a ranch house with lights along the eaves, lit shrubs and a waving
   inflatable penguin
@@ -249,6 +296,18 @@ The `.exe` files land in `target/x86_64-pc-windows-gnu/release/`. `.cargo/config
 MinGW linker and links its runtime statically, so the executables only depend on standard Windows
 DLLs. `build.rs` embeds the icon and version info (`assets/`) into Windows builds.
 
+### Linux
+
+The System look is built separately because it needs GTK 4.14 and libadwaita 1.5 (Ubuntu 24.04,
+Fedora 40, Debian 13 or newer):
+
+```bash
+sudo apt install libgtk-4-dev libadwaita-1-dev libasound2-dev
+cargo build --release --features gtk --bins     # adds target/release/weather-gui-gtk
+```
+
+Keep `weather-gui-gtk` in the same folder as `weather-gui`. The release tarball includes it.
+
 Linux desktop builds need the usual runtime libraries for windowed OpenGL apps (present on
 standard desktops): libGL, libxkbcommon-x11 (X11) or libwayland-client (Wayland), plus ALSA
 (libasound2) for sound. Building the GUI on Linux needs the ALSA headers (`libasound2-dev`). The file
@@ -276,8 +335,9 @@ weather events --category wildfires --limit 10
 
 Run `weather --help` for all options.
 
-Config is stored at `~/.config/weather-cli/config` (Linux/macOS, respects `XDG_CONFIG_HOME`)
-or `%APPDATA%\weather-cli\config` (Windows).
+Config is stored at `~/.config/weather-cli/config` (Linux, respects `XDG_CONFIG_HOME`),
+`~/Library/Application Support/weather-cli/config` (macOS) or `%APPDATA%\weather-cli\config`
+(Windows).
 
 ## Memory
 
@@ -305,5 +365,7 @@ is the GPU driver and shared libraries rather than the app's own heap.
 - Forecasts are model output; for life-safety decisions, rely on your national weather service.
 - On Windows, use Windows Terminal for the CLI (or pass `--no-color` in legacy consoles). The GUI
   runs without a console window.
+- `packaging/screenshots.sh` (run by a manual CI job) starts the System look with
+  `WEATHER_PAGE=<page>` and `WEATHER_WINDOW_INFO=1` and captures its window on macOS and Windows.
 - Theme names describe the era they are inspired by. All artwork and sounds are original and drawn
   or generated by the app; it is not affiliated with Microsoft or any broadcaster.

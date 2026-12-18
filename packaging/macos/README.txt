@@ -16,10 +16,15 @@ First run
   damaged, run this in Terminal and try again:
       xattr -dr com.apple.quarantine /Applications/Weather.app
 
-Themes
-  Platinum (Mac OS 8-9), Aqua Blue and Aqua Graphite (Mac OS X 10.0-10.4),
-  Leopard (10.5-10.9), Yosemite (10.10-10.15) and Big Sur (11+), plus the
-  1990s and 2000s TV weather broadcast looks.
+Look
+  The app opens in the System look: real macOS controls, a sidebar,
+  the toolbar and menu bar, light/dark mode and your accent colour.
+  Settings (Weather menu > Settings..., or Command-comma) can switch to
+  a retro theme instead: Platinum (Mac OS 8-9), Aqua Blue and Aqua
+  Graphite (Mac OS X 10.0-10.4), Leopard (10.5-10.9), Yosemite
+  (10.10-10.15), plus the 1990s and 2000s TV weather broadcast looks.
+  From November 1 to January 31 a holiday scene can be shown above
+  every page (Settings > Appearance > Holiday scene).
 
 Notifications appear in Notification Center (shown as coming from
 Script Editor). Settings are stored in
