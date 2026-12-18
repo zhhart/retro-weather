@@ -216,6 +216,33 @@ fn text_color(style: TextStyle, c: Option<Color32>) -> Retained<NSColor> {
     }
 }
 
+/// Text size in points for `style` (single line, or wrapped at `wrap_w`).
+fn text_size(s: &str, style: TextStyle, wrap_w: Option<f64>) -> NSSize {
+    let f = font(style);
+    let key: &NSString = unsafe { NSFontAttributeName };
+    let value: &AnyObject = &f;
+    let attrs = NSDictionary::from_slices(&[key], &[value]);
+    let text = ns(if s.is_empty() { " " } else { s });
+    match wrap_w {
+        None => unsafe { text.sizeWithAttributes(Some(&attrs)) },
+        Some(w) => {
+            unsafe {
+                text.boundingRectWithSize_options_attributes_context(
+                    NSSize::new(w.max(1.0), 1.0e6),
+                    NSStringDrawingOptions::UsesLineFragmentOrigin
+                        | NSStringDrawingOptions::UsesFontLeading,
+                    Some(&attrs),
+                    None,
+                )
+            }
+            .size
+        }
+    }
+}
+
+/// Horizontal padding an NSTextField label adds around its text.
+const LABEL_PAD: f64 = 4.0;
+
 fn symbol(name: &str) -> Option<Retained<NSImage>> {
     NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(name), None)
 }
@@ -698,7 +725,7 @@ define_class!(
             row: NSInteger,
         ) -> Option<Retained<NSView>> {
             if tv.tag() == SIDE_TAG {
-                side_cell(self.mtm(), tv, row)
+                side_cell(self.mtm(), column, row)
             } else {
                 table_cell(self.mtm(), tv, column, row)
             }
@@ -791,8 +818,10 @@ fn fit_columns(tv: &NSTableView, d: &TableData, width: f64) {
     if total <= 0.0 {
         return;
     }
-    let avail = (width - icon - 24.0).max(total * 0.5);
-    let k = (avail / total).max(1.0);
+    let spacing = tv.intercellSpacing().width;
+    let n = d.cols.len() as f64 + if d.icon > 0.0 { 1.0 } else { 0.0 };
+    let avail = width - icon - spacing * (n + 1.0) - 18.0;
+    let k = (avail / total).max(0.4);
     let cols = tv.tableColumns();
     let off = if d.icon > 0.0 { 1 } else { 0 };
     for (i, c) in d.cols.iter().enumerate() {
@@ -867,9 +896,13 @@ fn table_cell(
     Some(Retained::into_super(cell))
 }
 
-fn side_cell(mtm: MainThreadMarker, tv: &NSTableView, row: NSInteger) -> Option<Retained<NSView>> {
+fn side_cell(
+    mtm: MainThreadMarker,
+    column: Option<&NSTableColumn>,
+    row: NSInteger,
+) -> Option<Retained<NSView>> {
     let item = ST.with(|s| s.borrow().side.get(usize::try_from(row).ok()?).cloned())?;
-    let w = tv.bounds().size.width.max(160.0);
+    let w = column.map(|c| c.width()).unwrap_or(180.0).max(120.0);
     let h = 28.0;
     let cell = cell_view(mtm, w, h);
     let iv = NSImageView::initWithFrame(NSImageView::alloc(mtm), rect(4.0, 5.0, 20.0, 18.0));
@@ -1272,7 +1305,21 @@ impl Controls for Ops<'_> {
 
     fn place(&mut self, h: &H, r: Rect) {
         let fr = ns_rect(r);
-        h.view().setFrame(fr);
+        match &*h.w {
+            W::Label(l) if l.alignment() == NSTextAlignment::Center => {
+                // Centred text may use a little more room than measured
+                // without truncating; the label is transparent.
+                l.setFrame(rect(
+                    fr.origin.x - 6.0,
+                    fr.origin.y,
+                    fr.size.width + 12.0,
+                    fr.size.height,
+                ));
+                l.setPreferredMaxLayoutWidth(fr.size.width);
+                return;
+            }
+            _ => h.view().setFrame(fr),
+        }
         match &*h.w {
             W::Label(l) => l.setPreferredMaxLayoutWidth(fr.size.width),
             W::Table(_, tv) => {
@@ -1304,7 +1351,6 @@ impl Controls for Ops<'_> {
 // ------------------------------------------------------------ measuring
 
 struct Meter {
-    label: Retained<NSTextField>,
     button: Retained<NSButton>,
     link: Retained<NSButton>,
     check: Retained<NSButton>,
@@ -1316,7 +1362,6 @@ impl Meter {
         let link = unsafe { NSButton::buttonWithTitle_target_action(&ns(""), None, None, mtm) };
         link.setBordered(false);
         Meter {
-            label: NSTextField::wrappingLabelWithString(&ns(""), mtm),
             button: unsafe { NSButton::buttonWithTitle_target_action(&ns(""), None, None, mtm) },
             link,
             check: unsafe { NSButton::checkboxWithTitle_target_action(&ns(""), None, None, mtm) },
@@ -1341,23 +1386,15 @@ impl Metrics for Meter {
             Leaf::Text {
                 text, style, wrap, ..
             } => {
-                let l = &self.label;
-                l.setFont(Some(&font(*style)));
-                l.setStringValue(&ns(text));
-                let Some(cell) = l.cell() else {
-                    return Vec2::new(80.0, 16.0);
-                };
-                cell.setWraps(false);
-                let one = cell.cellSizeForBounds(rect(0.0, 0.0, 1.0e6, 1.0e6));
-                let w = (one.width as f32).min(max_w.max(1.0));
-                let h = if *wrap && one.width as f32 > w {
-                    cell.setWraps(true);
-                    cell.cellSizeForBounds(rect(0.0, 0.0, w as f64, 1.0e6))
-                        .height
+                let one = text_size(text, *style, None);
+                let natural = one.width.ceil() + LABEL_PAD + 1.0;
+                let w = natural.min(max_w.max(1.0) as f64);
+                let h = if *wrap && natural > w {
+                    text_size(text, *style, Some(w - LABEL_PAD - 1.0)).height
                 } else {
                     one.height
                 };
-                Vec2::new(w.ceil() + 1.0, (h as f32).ceil())
+                Vec2::new(w as f32, h.ceil() as f32 + 1.0)
             }
             Leaf::Button { label, kind, .. } => {
                 if *kind == BtnKind::Link {
@@ -1517,6 +1554,7 @@ impl Gui {
         let foot = if self.festive_on { FESTIVE_H } else { 0.0 };
         self.side_scroll
             .setFrame(rect(0.0, stop, sb.width, sb.height - stop - foot));
+        self.side_table.sizeLastColumnToFit();
         self.festive.setHidden(!self.festive_on);
         self.festive
             .setFrame(rect(0.0, sb.height - FESTIVE_H, sb.width, FESTIVE_H));

@@ -1,6 +1,6 @@
 [package]
 name = "weather"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 description = "Lightweight terminal weather app using Open-Meteo and NOAA/NWS open data"
 license = "MIT"
@@ -47,7 +47,7 @@ eframe = { version = "0.31", optional = true, default-features = false, features
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
-  "std", "NSArray", "NSDate", "NSDictionary", "NSGeometry", "NSIndexSet",
+  "std", "NSArray", "NSAttributedString", "NSDate", "NSDictionary", "NSGeometry", "NSIndexSet",
   "NSNotification", "NSObjCRuntime", "NSObject", "NSRange", "NSRunLoop",
   "NSString", "NSTimer", "NSURL", "NSValue", "NSZone"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
@@ -56,11 +56,11 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
   "NSButton", "NSButtonCell", "NSCell", "NSClipView", "NSColor", "NSColorSpace",
   "NSControl", "NSCursor", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics",
   "NSImage", "NSImageCell", "NSImageRep", "NSImageView", "NSMenu", "NSMenuItem",
-  "NSMenuItemCell", "NSMenuToolbarItem", "NSParagraphStyle", "NSPopUpButton",
+  "NSAttributedString", "NSMenuItemCell", "NSMenuToolbarItem", "NSParagraphStyle", "NSPopUpButton",
   "NSPopUpButtonCell", "NSProgressIndicator", "NSResponder", "NSRunningApplication",
   "NSScreen", "NSScrollView", "NSScroller", "NSSearchField", "NSSearchFieldCell",
   "NSSearchToolbarItem", "NSShadow", "NSSlider", "NSSliderCell", "NSSplitView",
-  "NSSplitViewController", "NSSplitViewItem", "NSTableCellView", "NSTableColumn",
+  "NSSplitViewController", "NSSplitViewItem", "NSStringDrawing", "NSTableCellView", "NSTableColumn",
   "NSTableHeaderCell", "NSTableHeaderView", "NSTableRowView", "NSTableView",
   "NSText", "NSTextField", "NSTextFieldCell", "NSToolbar", "NSToolbarItem",
   "NSTrackingArea", "NSUserInterfaceItemIdentification", "NSUserInterfaceLayout",

@@ -90,6 +90,8 @@ shot overview-dark-holiday dark front-yard Overview
 shot hourly-light light off Hourly
 shot map-dark dark off Map
 shot events-light light off "Natural Events"
+shot daily-dark dark off 16-Day
+shot air-light light living-room "Air Quality"
 if [ "$OS" = mac ]; then
   shot settings-light light off Settings settings
 else
