@@ -1616,6 +1616,27 @@ impl Gui {
             let force = ST.with(|st| st.force_style.replace(false));
             self.restyle(force);
         }
+        if self.ticks % 20 == 0 && std::env::var_os("WEATHER_WINDOW_INFO").is_some() {
+            // Visible frame in physical pixels (without the resize border).
+            let mut r: RECT = unsafe { std::mem::zeroed() };
+            let ok = unsafe {
+                DwmGetWindowAttribute(
+                    h(hw().main),
+                    DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                    &mut r as *mut RECT as *mut core::ffi::c_void,
+                    std::mem::size_of::<RECT>() as u32,
+                )
+            };
+            if ok == 0 {
+                super::report_window(
+                    "main",
+                    r.left as f64,
+                    r.top as f64,
+                    (r.right - r.left) as f64,
+                    (r.bottom - r.top) as f64,
+                );
+            }
+        }
         if self.ticks % 2 == 0 {
             let fx = self.shell.tick();
             self.effects(fx);
@@ -1807,6 +1828,9 @@ pub fn run(initial: Option<String>) -> Result<i32, String> {
         if !shell.core.cfg.extra.contains_key("gui.delivery") {
             // The System look uses OS notifications by default.
             shell.core.settings.delivery = crate::settings::Delivery::System;
+        }
+        if let Some(p) = Page::from_env() {
+            shell.page = p;
         }
         GUI.with(|g| {
             *g.borrow_mut() = Some(Gui {

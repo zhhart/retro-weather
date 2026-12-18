@@ -91,6 +91,27 @@ jobs:
           name: weather-linux
           path: dist/*.tar.gz
 
+  # Manual runs only: start the System look on real macOS and Windows
+  # desktops and capture screenshots (checks the native front ends start,
+  # and provides the README images).
+  screenshots:
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --bin weather-gui
+      - shell: bash
+        run: packaging/screenshots.sh target/release/weather-gui shots
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-${{ matrix.os }}
+          path: shots
+
   release:
     # Attach what built even if no hosted macOS runner was available.
     if: >-

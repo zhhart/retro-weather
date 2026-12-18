@@ -87,6 +87,16 @@ impl Page {
         Symbol { sf, gtk, segoe }
     }
 
+    /// `WEATHER_PAGE=<name>` opens a page at start (used to take screenshots).
+    pub fn from_env() -> Option<Page> {
+        let v = std::env::var("WEATHER_PAGE").ok()?;
+        let v = v.trim();
+        Page::ALL
+            .iter()
+            .copied()
+            .find(|p| p.label().eq_ignore_ascii_case(v) || format!("{p:?}").eq_ignore_ascii_case(v))
+    }
+
     /// Pages that fill the window instead of scrolling (their tables and the
     /// map scroll by themselves).
     pub fn scrolls(self) -> bool {

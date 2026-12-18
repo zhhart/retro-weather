@@ -44,6 +44,29 @@ adw = { package = "libadwaita", version = "0.9", optional = true, features = ["v
 eframe = { version = "0.31", optional = true, default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 
 # Windows: the native System look is built directly on Win32.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+  "std", "NSArray", "NSDate", "NSDictionary", "NSGeometry", "NSIndexSet",
+  "NSNotification", "NSObjCRuntime", "NSObject", "NSRange", "NSRunLoop",
+  "NSString", "NSTimer", "NSURL", "NSValue", "NSZone"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "std", "objc2-core-foundation", "NSAccessibility", "NSAccessibilityProtocols",
+  "NSActionCell", "NSAppearance", "NSApplication", "NSBitmapImageRep", "NSBox",
+  "NSButton", "NSButtonCell", "NSCell", "NSClipView", "NSColor", "NSColorSpace",
+  "NSControl", "NSCursor", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics",
+  "NSImage", "NSImageCell", "NSImageRep", "NSImageView", "NSMenu", "NSMenuItem",
+  "NSMenuItemCell", "NSMenuToolbarItem", "NSParagraphStyle", "NSPopUpButton",
+  "NSPopUpButtonCell", "NSProgressIndicator", "NSResponder", "NSRunningApplication",
+  "NSScreen", "NSScrollView", "NSScroller", "NSSearchField", "NSSearchFieldCell",
+  "NSSearchToolbarItem", "NSShadow", "NSSlider", "NSSliderCell", "NSSplitView",
+  "NSSplitViewController", "NSSplitViewItem", "NSTableCellView", "NSTableColumn",
+  "NSTableHeaderCell", "NSTableHeaderView", "NSTableRowView", "NSTableView",
+  "NSText", "NSTextField", "NSTextFieldCell", "NSToolbar", "NSToolbarItem",
+  "NSTrackingArea", "NSUserInterfaceItemIdentification", "NSUserInterfaceLayout",
+  "NSUserInterfaceValidation", "NSView", "NSViewController", "NSWindow",
+  "NSWorkspace"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",

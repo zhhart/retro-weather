@@ -1344,6 +1344,9 @@ fn build(app: &adw::Application, initial: Option<String>) -> Rc<RefCell<Gui>> {
         // The System look uses OS notifications by default.
         shell.core.settings.delivery = crate::settings::Delivery::System;
     }
+    if let Some(p) = Page::from_env() {
+        shell.page = p;
+    }
     let gui = Rc::new(RefCell::new(Gui {
         shell,
         window: window.clone(),

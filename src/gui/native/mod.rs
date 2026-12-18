@@ -14,15 +14,34 @@ pub mod shell;
 pub mod ui;
 
 #[cfg(target_os = "macos")]
-mod mac {
-    pub fn run(_initial: Option<String>) -> Result<i32, String> {
-        Err("The System look is not available yet on macOS.".into())
-    }
-}
+mod mac;
 #[cfg(windows)]
 mod win;
 
 use crate::theme;
+
+/// With `WEATHER_WINDOW_INFO` set, print a window's screen rectangle
+/// (top-left origin, points) whenever it changes, so scripts can capture it.
+pub fn report_window(name: &str, x: f64, y: f64, w: f64, h: f64) {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static LAST: RefCell<HashMap<String, (i64, i64, i64, i64)>> = RefCell::new(HashMap::new());
+    }
+    if std::env::var_os("WEATHER_WINDOW_INFO").is_none() {
+        return;
+    }
+    let r = (
+        x.round() as i64,
+        y.round() as i64,
+        w.round() as i64,
+        h.round() as i64,
+    );
+    let changed = LAST.with(|l| l.borrow_mut().insert(name.to_string(), r) != Some(r));
+    if changed {
+        eprintln!("WINDOW {name} {} {} {} {}", r.0, r.1, r.2, r.3);
+    }
+}
 
 /// Whether to start in the System look: it is the default unless a retro
 /// theme was chosen (`WEATHER_RETRO=1` forces the retro app).
