@@ -105,6 +105,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo build --release --bin weather-gui
       - shell: bash
+        env:
+          SHOTS_BASE64: "1"
         run: packaging/screenshots.sh target/release/weather-gui shots
       - if: always()
         uses: actions/upload-artifact@v4

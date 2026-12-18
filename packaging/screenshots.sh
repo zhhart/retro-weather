@@ -96,3 +96,14 @@ else
   shot settings-light light off Settings
 fi
 ls -l "$OUT"
+# SHOTS_BASE64=1 also prints every PNG into the log (for machines that can
+# read job logs but not download artifacts).
+if [ -n "${SHOTS_BASE64:-}" ]; then
+  for f in "$OUT"/*.png; do
+    case "$f" in *-screen.png) continue ;; esac
+    echo "BEGIN64 $(basename "$f")"
+    base64 < "$f" | tr -d '\r\n' | fold -w 160
+    echo
+    echo "END64"
+  done
+fi
