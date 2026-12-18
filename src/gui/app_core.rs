@@ -553,6 +553,7 @@ fn windows_offset() -> i64 {
     }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn parse_offset(s: &str) -> Option<i64> {
     // "+0530" / "-0800"
     let (sign, rest) = match s.as_bytes().first()? {

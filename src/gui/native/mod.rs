@@ -20,11 +20,7 @@ mod mac {
     }
 }
 #[cfg(windows)]
-mod win {
-    pub fn run(_initial: Option<String>) -> Result<i32, String> {
-        Err("The System look is not available yet on Windows.".into())
-    }
-}
+mod win;
 
 use crate::theme;
 

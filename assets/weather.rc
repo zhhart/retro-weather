@@ -1,4 +1,5 @@
 1 ICON "weather.ico"
+1 24 "weather.manifest"
 
 1 VERSIONINFO
 FILEVERSION 0,8,0,0
