@@ -808,26 +808,71 @@ fn clear_columns(tv: &NSTableView) {
 }
 
 /// Stretch the text columns to fill the table width.
+/// Width each text column needs for its header and (a sample of) its rows.
+fn needed_widths(d: &TableData) -> Vec<f64> {
+    thread_local! {
+        static CACHE: RefCell<HashMap<(u64, usize), Vec<f64>>> = RefCell::new(HashMap::new());
+    }
+    let key = (d.version, d.cols.len());
+    if let Some(v) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return v;
+    }
+    let v: Vec<f64> = d
+        .cols
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let mut w = text_size(&c.title, TextStyle::Strong, None).width;
+            for r in d.rows.iter().take(120) {
+                if let Some(t) = r.cells.get(i) {
+                    w = w.max(text_size(t, TextStyle::Body, None).width);
+                }
+            }
+            w.ceil() + 12.0
+        })
+        .collect();
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() > 32 {
+            c.clear();
+        }
+        c.insert(key, v.clone());
+    });
+    v
+}
+
+/// Size the text columns to their contents, sharing out spare width (or
+/// shrinking evenly when the table is too narrow).
 fn fit_columns(tv: &NSTableView, d: &TableData, width: f64) {
+    if d.cols.is_empty() {
+        return;
+    }
     let icon = if d.icon > 0.0 {
         d.icon as f64 + 12.0
     } else {
         0.0
     };
-    let total: f64 = d.cols.iter().map(|c| c.width as f64).sum();
-    if total <= 0.0 {
-        return;
-    }
     let spacing = tv.intercellSpacing().width;
     let n = d.cols.len() as f64 + if d.icon > 0.0 { 1.0 } else { 0.0 };
     let avail = width - icon - spacing * (n + 1.0) - 18.0;
-    let k = (avail / total).max(0.4);
+    let need = needed_widths(d);
+    let total_need: f64 = need.iter().sum();
+    let total_hint: f64 = d.cols.iter().map(|c| c.width.max(1.0) as f64).sum();
+    let widths: Vec<f64> = if avail >= total_need {
+        let extra = avail - total_need;
+        need.iter()
+            .zip(&d.cols)
+            .map(|(w, c)| w + extra * c.width.max(1.0) as f64 / total_hint)
+            .collect()
+    } else {
+        let k = (avail / total_need).max(0.3);
+        need.iter().map(|w| (w * k).max(28.0)).collect()
+    };
     let cols = tv.tableColumns();
     let off = if d.icon > 0.0 { 1 } else { 0 };
-    for (i, c) in d.cols.iter().enumerate() {
+    for (i, w) in widths.iter().enumerate() {
         if (i + off) < cols.count() {
-            cols.objectAtIndex(i + off)
-                .setWidth((c.width as f64 * k).floor());
+            cols.objectAtIndex(i + off).setWidth(w.floor());
         }
     }
 }
@@ -1163,6 +1208,7 @@ impl Controls for Ops<'_> {
                     rect(0.0, 0.0, 400.0, 240.0),
                 );
                 tv.setStyle(NSTableViewStyle::FullWidth);
+                tv.setIntercellSpacing(NSSize::new(8.0, 0.0));
                 tv.setUsesAlternatingRowBackgroundColors(true);
                 tv.setColumnAutoresizingStyle(
                     NSTableViewColumnAutoresizingStyle::NoColumnAutoresizing,

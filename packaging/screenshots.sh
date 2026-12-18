@@ -47,6 +47,14 @@ full_screen() { # name
   fi
 }
 
+park_mouse() { # keep the pointer out of the window (no hover tooltips)
+  if [ "$OS" = mac ]; then
+    osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); $.CGWarpMouseCursorPosition({x: 2, y: 2})' > /dev/null 2>&1
+  else
+    powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(2, 2)" > /dev/null 2>&1
+  fi
+}
+
 shot() { # name appearance scene page [window]
   local name=$1 appearance=$2 scene=$3 page=$4 win=${5:-main}
   cat > "$CFG_DIR/config" <<EOF
@@ -66,6 +74,7 @@ gui.notify_alerts=false
 gui.events_notify=false
 EOF
   local log="$OUT/$name.log"
+  park_mouse
   WEATHER_PAGE=$page WEATHER_WINDOW_INFO=1 "$EXE" > "$log" 2>&1 &
   local pid=$!
   sleep 16
