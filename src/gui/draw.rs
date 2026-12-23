@@ -1525,6 +1525,231 @@ pub fn text_field(ui: &mut Ui, rect: Rect, th: &Theme, value: &mut String, hint:
     resp
 }
 
+/// Drop-down list. Returns true when a different item was picked.
+pub fn dropdown(
+    ui: &mut Ui,
+    rect: Rect,
+    id: Id,
+    items: &[&str],
+    selected: &mut usize,
+    th: &Theme,
+) -> bool {
+    let ctx = ui.ctx().clone();
+    // The list counts as open only if it was also shown in the previous pass,
+    // so it does not come back by itself after its page was hidden.
+    let pass = ctx.cumulative_pass_nr();
+    let was_open = ctx
+        .data(|d| d.get_temp::<u64>(id))
+        .is_some_and(|n| n + 1 >= pass);
+    let resp = ui.interact(rect, id, Sense::click());
+    dropdown_field(ui.painter(), rect, resp.hovered() || was_open, th);
+    let p = ui.painter();
+    let label = items.get(*selected).copied().unwrap_or("");
+    text(
+        p,
+        rect.left_center() + Vec2::new(7.0, 0.0),
+        Align2::LEFT_CENTER,
+        &fit(p, label, 12.5, false, rect.width() - 32.0),
+        12.5,
+        Color32::BLACK,
+        false,
+        None,
+    );
+    let mut open = was_open != resp.clicked();
+    if open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        open = false;
+    }
+    let mut changed = false;
+    if open {
+        const ROW: f32 = 20.0;
+        let mac = th.mac.filter(|m| *m != Mac::Platinum);
+        let size = Vec2::new(rect.width(), items.len() as f32 * ROW + 4.0);
+        // Below the box, or above it when there is no room.
+        let mut lr = Rect::from_min_size(rect.left_bottom() + Vec2::new(0.0, 1.0), size);
+        if lr.bottom() > ctx.screen_rect().bottom() - 4.0 {
+            lr = Rect::from_min_size(rect.left_top() - Vec2::new(0.0, size.y + 1.0), size);
+        }
+        let list = egui::Area::new(id.with("list"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(lr.min)
+            .show(&ctx, |ui| {
+                let (lr, back) = ui.allocate_exact_size(size, Sense::click());
+                let p = ui.painter().clone();
+                let rad = match mac {
+                    Some(Mac::BigSur) => 6.0,
+                    Some(_) => 4.0,
+                    None => 0.0,
+                };
+                let (border, hot) = match th.style {
+                    _ if mac.is_some() => (hex(0xB0B0B0), th.accent),
+                    Style::Classic => (Color32::BLACK, th.hover),
+                    Style::Xp => (Color32::BLACK, hex(0x316AC5)),
+                    Style::Aero => (hex(0x707070), hex(0x3399FF)),
+                    Style::Broadcast => (th.hot, hex(0x1D3F9E)),
+                };
+                p.rect_filled(
+                    lr.translate(Vec2::new(2.0, 3.0)),
+                    cr(rad),
+                    rgba(0x000000, 60),
+                );
+                p.rect_filled(lr, cr(rad), Color32::WHITE);
+                p.rect_stroke(lr, cr(rad), st(1.0, border), StrokeKind::Inside);
+                let rows: Vec<(Rect, Response)> = (0..items.len())
+                    .map(|i| {
+                        let rr = Rect::from_min_size(
+                            lr.min + Vec2::new(2.0, 2.0 + i as f32 * ROW),
+                            Vec2::new(lr.width() - 4.0, ROW),
+                        );
+                        (rr, ui.interact(rr, id.with(i), Sense::click()))
+                    })
+                    .collect();
+                // The current choice is highlighted until the pointer is on a row.
+                let hovered = rows.iter().position(|(_, r)| r.hovered());
+                let mut picked = None;
+                for (i, (rr, r)) in rows.iter().enumerate() {
+                    let on = hovered.unwrap_or(*selected) == i;
+                    if on {
+                        p.rect_filled(*rr, cr((rad - 2.0).max(0.0)), hot);
+                    }
+                    text(
+                        &p,
+                        rr.left_center() + Vec2::new(5.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        items[i],
+                        12.5,
+                        if on { Color32::WHITE } else { Color32::BLACK },
+                        false,
+                        None,
+                    );
+                    if r.clicked() {
+                        picked = Some(i);
+                    }
+                }
+                (picked, back)
+            });
+        ctx.move_to_top(list.response.layer_id);
+        let (picked, back) = list.inner;
+        if let Some(i) = picked {
+            changed = i != *selected;
+            *selected = i;
+            open = false;
+        } else if back.clicked_elsewhere() && !resp.clicked() {
+            open = false;
+        }
+    }
+    if open {
+        ctx.data_mut(|d| d.insert_temp(id, pass));
+    } else {
+        ctx.data_mut(|d| d.remove::<u64>(id));
+    }
+    if open != was_open {
+        ctx.request_repaint();
+    }
+    changed
+}
+
+/// The closed drop-down box with its arrow button.
+fn dropdown_field(p: &Painter, rect: Rect, hot: bool, th: &Theme) {
+    let end = |w: f32, inset: f32| {
+        Rect::from_min_max(
+            Pos2::new(rect.right() - w - inset, rect.top() + inset),
+            rect.max - Vec2::splat(inset),
+        )
+    };
+    let triangle = |c: Pos2, w: f32, up: bool, col: Color32| {
+        let h = if up { -w } else { w } * 0.5;
+        p.add(Shape::convex_polygon(
+            vec![
+                c + Vec2::new(-w, -h),
+                c + Vec2::new(w, -h),
+                c + Vec2::new(0.0, h),
+            ],
+            col,
+            Stroke::NONE,
+        ));
+    };
+    if let Some(mac) = th.mac.filter(|m| *m != Mac::Platinum) {
+        // Pop-up button: a pair of arrows on a coloured end.
+        let b = match mac {
+            Mac::Aqua | Mac::Leopard => {
+                mac_white_gel(p, rect, 5.0, false);
+                let b = end(18.0, 0.0);
+                mac_blue_gel(p, b, 5.0, th.accent, hot);
+                b
+            }
+            _ => {
+                let rad = if mac == Mac::BigSur { 6.0 } else { 4.0 };
+                p.rect_filled(rect, cr(rad), Color32::WHITE);
+                p.rect_stroke(rect, cr(rad), st(1.0, hex(0xB4B4B8)), StrokeKind::Inside);
+                let b = end(16.0, 3.0);
+                p.rect_filled(b, cr(rad - 1.0), th.accent);
+                b
+            }
+        };
+        let ink = if matches!(mac, Mac::Aqua | Mac::Leopard) {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        triangle(b.center() - Vec2::new(0.0, 3.5), 3.0, true, ink);
+        triangle(b.center() + Vec2::new(0.0, 3.5), 3.0, false, ink);
+        return;
+    }
+    match th.style {
+        Style::Classic => {
+            p.rect_filled(rect, 0, Color32::WHITE);
+            bevel(p, rect, false, th);
+            let b = end(16.0, 2.0);
+            p.rect_filled(b, 0, th.face);
+            bevel(p, b, true, th);
+            triangle(b.center(), 3.5, false, Color32::BLACK);
+        }
+        Style::Xp => {
+            p.rect_filled(rect, 0, Color32::WHITE);
+            p.rect_stroke(rect, 0, st(1.0, hex(0x7F9DB9)), StrokeKind::Inside);
+            let b = end(16.0, 2.0);
+            let g = if hot {
+                [(0.0, hex(0xFDFFFF)), (1.0, hex(0xB9DAFB))]
+            } else {
+                [(0.0, hex(0xE1EAFE)), (1.0, hex(0xAEC8F7))]
+            };
+            rgrad(p, b, 2.0, &g);
+            let c = b.center() + Vec2::new(0.0, 0.5);
+            p.add(Shape::line(
+                vec![
+                    c + Vec2::new(-3.5, -2.0),
+                    c + Vec2::new(0.0, 1.5),
+                    c + Vec2::new(3.5, -2.0),
+                ],
+                st(2.0, hex(0x4D6185)),
+            ));
+        }
+        Style::Aero => {
+            let g = if hot {
+                aero_hot()
+            } else {
+                vec![
+                    (0.0, hex(0xF2F2F2)),
+                    (0.5, hex(0xEBEBEB)),
+                    (0.5, hex(0xDDDDDD)),
+                    (1.0, hex(0xCFCFCF)),
+                ]
+            };
+            rgrad(p, rect, 3.0, &g);
+            let edge = if hot { hex(0x3C7FB1) } else { hex(0x707070) };
+            p.rect_stroke(rect, cr(3.0), st(1.0, edge), StrokeKind::Inside);
+            triangle(end(16.0, 2.0).center(), 3.5, false, Color32::BLACK);
+        }
+        Style::Broadcast => {
+            p.rect_filled(rect, cr(4.0), Color32::WHITE);
+            let b = end(18.0, 1.0);
+            rgrad(p, b, 3.0, &[(0.0, hex(0x7FA6F5)), (1.0, hex(0x1D3F9E))]);
+            triangle(b.center(), 4.0, false, Color32::WHITE);
+            p.rect_stroke(rect, cr(4.0), st(2.0, th.hot), StrokeKind::Inside);
+        }
+    }
+}
+
 /// Button with a small icon to the left of the label.
 pub fn icon_button(
     ui: &mut Ui,

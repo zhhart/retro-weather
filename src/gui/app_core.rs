@@ -8,7 +8,7 @@
 use crate::events;
 use crate::map;
 use crate::notify::{self, Note};
-use crate::settings::{self, Settings};
+use crate::settings::{self, Settings, Startup, LAST_PLACE};
 use crate::updates::Updater;
 use crate::views::Data;
 use std::sync::mpsc::{channel, Receiver};
@@ -124,14 +124,13 @@ impl Core {
         }
     }
 
-    /// Load the place given on the command line, else home (if enabled).
+    /// Load the place given on the command line, else the one chosen in Settings.
     pub fn start(&mut self, initial: Option<String>) {
         if let Some(q) = initial {
             self.query = q.clone();
             self.fetch(Target::Query(q));
-        } else if let Some(home) = self.cfg.home().filter(|_| self.settings.open_home) {
-            self.query = home.name.clone();
-            self.fetch(Target::Loc(fav_to_loc(&home)));
+        } else if let Some(place) = self.settings.startup_place(&self.cfg) {
+            self.go_to(&place);
         }
     }
 
@@ -188,7 +187,22 @@ impl Core {
 
     pub fn save_settings(&mut self) {
         self.settings.store(&mut self.cfg);
+        self.remember_place();
         self.save_cfg();
+    }
+
+    /// Keep the last open place up to date in the configuration (in memory),
+    /// or drop it when the app is not set to reopen it. True if it is new.
+    fn remember_place(&mut self) -> bool {
+        if self.settings.startup != Startup::Last {
+            self.cfg.extra.remove(LAST_PLACE);
+            return false;
+        }
+        let Some(place) = self.current_fav().map(|f| f.encode()) else {
+            return false;
+        };
+        let old = self.cfg.extra.insert(LAST_PLACE.into(), place.clone());
+        old.as_ref() != Some(&place)
     }
 
     pub fn say(&mut self, msg: String) {
@@ -356,6 +370,12 @@ impl Core {
                         up.notes = self.watcher.check(&d, &self.settings);
                         self.data = Some(d);
                         up.data_changed = true;
+                        if self.remember_place() {
+                            let place = &self.cfg.extra[LAST_PLACE];
+                            if let Err(e) = Config::save_extra(LAST_PLACE, place) {
+                                self.say(e);
+                            }
+                        }
                         // The previous forecast and response buffers were just freed.
                         crate::mem::trim();
                     }

@@ -10,7 +10,7 @@ use crate::glossary;
 use crate::icons;
 use crate::map::{self, MapCmd};
 use crate::notify::Note;
-use crate::settings::{self, Appearance, Delivery, SCENES};
+use crate::settings::{self, Appearance, Delivery, Startup, SCENES};
 use crate::theme::{self, Theme};
 use crate::updates::UpdateMode;
 use crate::views;
@@ -1771,10 +1771,17 @@ impl Shell {
                 choice("set-refresh", &REFRESH.map(|r| r.1), refresh),
                 None,
             ),
-            check(
-                "set-open-home",
-                "Open my home location when the app starts",
-                s.open_home,
+            self.setting_row(
+                "When the app starts, open",
+                choice(
+                    "set-startup",
+                    &Startup::ALL.map(Startup::label),
+                    Startup::ALL
+                        .iter()
+                        .position(|x| *x == s.startup)
+                        .unwrap_or(0),
+                ),
+                None,
             ),
             check(
                 "set-tooltips",
@@ -2333,9 +2340,11 @@ impl Shell {
                     self.save();
                 }
             }
-            "set-open-home" => {
-                self.core.settings.open_home = on(&ev);
-                self.save();
+            "set-startup" => {
+                if let Some(i) = sel(&ev) {
+                    self.core.settings.startup = Startup::ALL[i.min(Startup::ALL.len() - 1)];
+                    self.save();
+                }
             }
             "set-tooltips" => {
                 self.core.settings.tooltips = on(&ev);

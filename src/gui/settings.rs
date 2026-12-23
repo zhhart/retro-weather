@@ -44,6 +44,43 @@ impl Delivery {
     }
 }
 
+/// What to show when the app starts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Startup {
+    Home,
+    /// The place that was open when the app was last used.
+    Last,
+    Nothing,
+}
+
+/// Config key holding the last open place (only while `Startup::Last` is chosen).
+pub const LAST_PLACE: &str = "gui.last_place";
+
+impl Startup {
+    pub const ALL: [Startup; 3] = [Startup::Home, Startup::Last, Startup::Nothing];
+    pub fn id(self) -> &'static str {
+        match self {
+            Startup::Home => "home",
+            Startup::Last => "last",
+            Startup::Nothing => "none",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Startup::Home => "Home location",
+            Startup::Last => "Last open location",
+            Startup::Nothing => "No location",
+        }
+    }
+    pub fn parse(s: &str) -> Startup {
+        match s {
+            "last" => Startup::Last,
+            "none" => Startup::Nothing,
+            _ => Startup::Home,
+        }
+    }
+}
+
 /// Light or dark appearance for the System (native) theme.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Appearance {
@@ -96,7 +133,7 @@ pub struct Settings {
     pub clock12: Option<bool>,
     /// Minutes between automatic refreshes; 0 disables.
     pub refresh_mins: u32,
-    pub open_home: bool,
+    pub startup: Startup,
     pub tooltips: bool,
     pub notify_alerts: bool,
     pub notify_rain: bool,
@@ -147,7 +184,7 @@ impl Default for Settings {
             us_source: Source::default(),
             clock12: None,
             refresh_mins: 15,
-            open_home: true,
+            startup: Startup::Home,
             tooltips: true,
             notify_alerts: true,
             notify_rain: true,
@@ -192,7 +229,12 @@ impl Settings {
                 .unwrap_or_default(),
             clock12: cfg.clock.as_deref().map(|c| c == "12"),
             refresh_mins: num("refresh_mins", d.refresh_mins),
-            open_home: flag("open_home", d.open_home),
+            // Up to 0.11.0 this was a yes/no setting, `open_home`.
+            startup: match get("startup") {
+                Some(v) => Startup::parse(v),
+                None if !flag("open_home", true) => Startup::Nothing,
+                None => d.startup,
+            },
             tooltips: flag("tooltips", d.tooltips),
             notify_alerts: flag("notify_alerts", d.notify_alerts),
             notify_rain: flag("notify_rain", d.notify_rain),
@@ -250,11 +292,12 @@ impl Settings {
         cfg.clock = self
             .clock12
             .map(|c| if c { "12".into() } else { "24".into() });
+        cfg.extra.remove("gui.open_home");
         let mut put = |k: &str, v: String| {
             cfg.extra.insert(format!("gui.{k}"), v);
         };
         put("refresh_mins", self.refresh_mins.to_string());
-        put("open_home", self.open_home.to_string());
+        put("startup", self.startup.id().to_string());
         put("tooltips", self.tooltips.to_string());
         put("notify_alerts", self.notify_alerts.to_string());
         put("notify_rain", self.notify_rain.to_string());
@@ -288,6 +331,20 @@ impl Settings {
                 .to_string(),
         );
         put("updates", self.updates.id().to_string());
+    }
+
+    /// The place to open when the app starts, if any.
+    pub fn startup_place(&self, cfg: &Config) -> Option<Favorite> {
+        match self.startup {
+            Startup::Home => cfg.home(),
+            // Nothing remembered yet: home is the better guess.
+            Startup::Last => cfg
+                .extra
+                .get(LAST_PLACE)
+                .and_then(|v| Favorite::decode(v))
+                .or_else(|| cfg.home()),
+            Startup::Nothing => None,
+        }
     }
 
     pub fn event_shown(&self, category: &str) -> bool {
@@ -674,14 +731,33 @@ impl Dialog {
             &mut self.draft.tooltips,
             th,
         );
-        draw::checkbox(
-            ui,
-            Pos2::new(r.left(), y + 22.0),
-            Id::new("open-home"),
-            "Open my home location when the app starts",
-            &mut self.draft.open_home,
-            th,
+        let label = "When the app starts, open:";
+        let row = Rect::from_min_size(Pos2::new(r.left(), y + 22.0), Vec2::new(r.width(), 22.0));
+        text(
+            &p,
+            row.left_center(),
+            Align2::LEFT_CENTER,
+            label,
+            12.5,
+            fg(th),
+            false,
+            th.shadow,
         );
+        let x = row.left() + draw::text_width(&p, label, 12.5, false) + 10.0;
+        let mut pick = Startup::ALL
+            .iter()
+            .position(|s| *s == self.draft.startup)
+            .unwrap_or(0);
+        if draw::dropdown(
+            ui,
+            Rect::from_min_size(Pos2::new(x, row.top()), Vec2::new(170.0, 22.0)),
+            Id::new("startup"),
+            &Startup::ALL.map(Startup::label),
+            &mut pick,
+            th,
+        ) {
+            self.draft.startup = Startup::ALL[pick];
+        }
     }
 
     fn locations(
@@ -1767,4 +1843,54 @@ fn dialog_frame(ui: &mut Ui, r: Rect, th: &Theme, title: &str) -> (Rect, bool) {
     );
     let close = draw::caption_button(ui, cr, Id::new("dlg-close"), Caption::Close, th).clicked();
     (client, close)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn place(name: &str, lat: f64) -> Favorite {
+        Favorite {
+            name: name.into(),
+            lat,
+            lon: -100.0,
+            country_code: Some("US".into()),
+        }
+    }
+
+    #[test]
+    fn startup_replaces_the_old_yes_no_setting() {
+        let mut cfg = Config::default();
+        assert_eq!(Settings::load(&cfg).startup, Startup::Home);
+        cfg.extra.insert("gui.open_home".into(), "true".into());
+        assert_eq!(Settings::load(&cfg).startup, Startup::Home);
+        cfg.extra.insert("gui.open_home".into(), "false".into());
+        let mut s = Settings::load(&cfg);
+        assert_eq!(s.startup, Startup::Nothing);
+        for want in Startup::ALL {
+            s.startup = want;
+            s.store(&mut cfg);
+            assert!(!cfg.extra.contains_key("gui.open_home"));
+            assert_eq!(Settings::load(&cfg).startup, want);
+        }
+    }
+
+    #[test]
+    fn startup_place_follows_the_setting() {
+        let (home, last) = (place("Home; Town", 40.0), place("Last; Town", 30.0));
+        let mut cfg = Config::default();
+        let mut s = Settings::default();
+        s.startup = Startup::Last;
+        assert_eq!(s.startup_place(&cfg), None);
+        cfg.set_home(Some(&home));
+        assert_eq!(s.startup_place(&cfg), Some(home.clone()));
+        cfg.extra.insert(LAST_PLACE.into(), "garbage".into());
+        assert_eq!(s.startup_place(&cfg), Some(home.clone()));
+        cfg.extra.insert(LAST_PLACE.into(), last.encode());
+        assert_eq!(s.startup_place(&cfg), Some(last));
+        s.startup = Startup::Home;
+        assert_eq!(s.startup_place(&cfg), Some(home));
+        s.startup = Startup::Nothing;
+        assert_eq!(s.startup_place(&cfg), None);
+    }
 }

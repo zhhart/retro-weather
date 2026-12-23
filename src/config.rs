@@ -18,7 +18,7 @@ pub struct Favorite {
 
 impl Favorite {
     /// Serialised as `lat;lon;country_code;name` (name last, so it may contain ';' or ',').
-    fn encode(&self) -> String {
+    pub fn encode(&self) -> String {
         format!(
             "{};{};{};{}",
             self.lat,
@@ -27,7 +27,7 @@ impl Favorite {
             self.name
         )
     }
-    fn decode(s: &str) -> Option<Favorite> {
+    pub fn decode(s: &str) -> Option<Favorite> {
         let mut it = s.splitn(4, ';');
         let lat = it.next()?.trim().parse().ok()?;
         let lon = it.next()?.trim().parse().ok()?;
@@ -161,6 +161,20 @@ impl Config {
         fs::write(&p, self.serialize())
             .map_err(|e| format!("cannot write {}: {e}", p.display()))?;
         Ok(p)
+    }
+
+    /// Change one of the `extra` keys in the file and nothing else, so a
+    /// background save cannot undo what another program has just written there.
+    pub fn save_extra(key: &str, value: &str) -> Result<(), String> {
+        let p = path().ok_or("cannot determine config directory")?;
+        let mut c = Config::default();
+        match fs::read_to_string(&p) {
+            Ok(text) => c.parse(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
+        }
+        c.extra.insert(key.to_string(), value.to_string());
+        c.save().map(|_| ())
     }
 
     pub fn home(&self) -> Option<Favorite> {

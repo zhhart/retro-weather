@@ -177,7 +177,9 @@ moon phase, wind arrows and the air-quality gauges are drawn by one of four rend
 
 **Locations:** search by city, ZIP/postal code or coordinates. Click the star to save a place as a
 favorite; the Places menu switches between your home location and favorites, and can set the
-current place as home. Settings > Locations reorders, removes and re-homes favorites.
+current place as home. Settings > Locations reorders, removes and re-homes favorites. "When the app
+starts, open" in Settings picks what you see first: your home location (default), the last location
+you had open, or no location.
 
 **Auto refresh:** off, or every 5, 10, 15 (default), 30 or 60 minutes. The status bar shows when the
 next update is due. F5 or the refresh button updates immediately.
@@ -212,7 +214,7 @@ from the forecast refresh; the last feed is cached on disk so the tab opens inst
 shared with the CLI.
 
 ```bash
-weather-gui                      # opens your saved home location
+weather-gui                      # opens the start-up location (your saved home by default)
 weather-gui "Austin, TX"         # open a specific place
 weather-gui --theme cast-2000s   # pick a theme (see weather-gui --help for IDs)
 ```

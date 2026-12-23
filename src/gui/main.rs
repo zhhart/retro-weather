@@ -2495,8 +2495,7 @@ impl App {
                 self.core.settings = self.dialog.draft.clone();
                 self.core.cfg.favorites = self.dialog.favorites.clone();
                 self.core.cfg.set_home(self.dialog.home.as_ref());
-                self.core.settings.store(&mut self.core.cfg);
-                self.core.save_cfg();
+                self.core.save_settings();
                 if self.dialog.theme != self.theme {
                     self.set_theme(self.dialog.theme);
                     self.dialog.theme = self.theme;
