@@ -241,7 +241,7 @@ From version 0.10.0 the desktop app keeps itself up to date from this repository
   under `/usr` or a standard user account and `/Applications`), Settings shows why and links to the
   release page to download it by hand. On macOS, move `Weather.app` to Applications first: macOS runs
   apps opened straight from a downloaded zip from a temporary read-only copy.
-- Versions before 0.10.0 have no updater: install 0.10.0 by hand once.
+- Versions before 0.10.0 have no updater: install the newest version by hand once.
 
 The terminal app updates the same way on request:
 
