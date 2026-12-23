@@ -82,13 +82,13 @@ impl Layer {
         self as usize
     }
 
-    /// The Canadian and German maps are drawn on request, which takes seconds
-    /// whatever the size, so they are fetched as fewer, larger tiles: one zoom
-    /// level up at twice the resolution.
+    /// The radar services draw each picture on request, which takes about as
+    /// long whatever its size, so radar is fetched as fewer, larger tiles: one
+    /// zoom level up at twice the resolution.
     fn tile_px(self) -> usize {
         match self {
-            Layer::Base | Layer::Nexrad => 256,
-            Layer::Eccc | Layer::Dwd => 512,
+            Layer::Base => 256,
+            _ => 512,
         }
     }
 
@@ -96,8 +96,7 @@ impl Layer {
     fn tile_z(self, z: u8) -> u8 {
         match self {
             Layer::Base => z,
-            Layer::Nexrad => z.min(RADAR_MAX_Z),
-            Layer::Eccc | Layer::Dwd => z.min(RADAR_MAX_Z).saturating_sub(1),
+            _ => z.min(RADAR_MAX_Z).saturating_sub(1),
         }
     }
 
@@ -173,52 +172,43 @@ fn intersects(layer: Layer, z: u8, x: u32, y: u32) -> bool {
 }
 
 fn url(k: Key) -> String {
-    match k.layer {
-        Layer::Base => format!("https://tile.openstreetmap.org/{}/{}/{}.png", k.z, k.x, k.y),
-        Layer::Nexrad => {
-            let (name, tail) = match k.when {
-                When::At(t) => {
-                    let (y, m, d, h, mi) = civil(t as i64);
-                    (
-                        format!("ridge::USCOMP-N0Q-{y:04}{m:02}{d:02}{h:02}{mi:02}"),
-                        String::new(),
-                    )
-                }
-                When::Live(slot) => ("nexrad-n0q-900913".into(), format!("?{slot}")),
-                When::Base => ("nexrad-n0q-900913".into(), String::new()),
-            };
-            format!(
-                "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/{name}/{}/{}/{}.png{tail}",
-                k.z, k.x, k.y
-            )
+    let past = matches!(k.when, When::At(_));
+    // (server, layer, minutes between pictures)
+    let (base, layer, step) = match k.layer {
+        Layer::Base => {
+            return format!("https://tile.openstreetmap.org/{}/{}/{}.png", k.z, k.x, k.y);
         }
-        Layer::Eccc | Layer::Dwd => {
-            let (a, b, c, d) = tile_bbox_m(k.z, k.x, k.y);
-            // Canada publishes every 6 minutes and only answers for exact
-            // times; Germany publishes every 5.
-            let (base, layer, step) = if k.layer == Layer::Eccc {
-                ("https://geo.weather.gc.ca/geomet", "RADAR_1KM_RRAI", 6)
-            } else {
-                (
-                    "https://maps.dwd.de/geoserver/dwd/wms",
-                    "dwd:Niederschlagsradar",
-                    5,
-                )
-            };
-            let time = match k.when {
-                When::At(t) => {
-                    let (y, m, d, h, mi) = civil((t / step * step) as i64);
-                    format!("&TIME={y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:00Z")
-                }
-                _ => String::new(),
-            };
-            let px = k.layer.tile_px();
-            format!(
-                "{base}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS={layer}&STYLES=&CRS=EPSG:3857\
-                 &BBOX={a:.1},{b:.1},{c:.1},{d:.1}&WIDTH={px}&HEIGHT={px}&FORMAT=image/png&TRANSPARENT=TRUE{time}"
-            )
+        Layer::Nexrad if past => (
+            "https://mesonet.agron.iastate.edu/cgi-bin/wms/nexrad/n0q-t.cgi",
+            "nexrad-n0q-wmst",
+            5,
+        ),
+        Layer::Nexrad => (
+            "https://mesonet.agron.iastate.edu/cgi-bin/wms/nexrad/n0q.cgi",
+            "nexrad-n0q-900913",
+            5,
+        ),
+        // Only answers for exact times.
+        Layer::Eccc => ("https://geo.weather.gc.ca/geomet", "RADAR_1KM_RRAI", 6),
+        Layer::Dwd => (
+            "https://maps.dwd.de/geoserver/dwd/wms",
+            "dwd:Niederschlagsradar",
+            5,
+        ),
+    };
+    let time = match k.when {
+        When::At(t) => {
+            let (y, m, d, h, mi) = civil((t / step * step) as i64);
+            format!("&TIME={y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:00Z")
         }
-    }
+        _ => String::new(),
+    };
+    let (a, b, c, d) = tile_bbox_m(k.z, k.x, k.y);
+    let px = k.layer.tile_px();
+    format!(
+        "{base}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS={layer}&STYLES=&CRS=EPSG:3857\
+         &BBOX={a:.1},{b:.1},{c:.1},{d:.1}&WIDTH={px}&HEIGHT={px}&FORMAT=image/png&TRANSPARENT=TRUE{time}"
+    )
 }
 
 // ------------------------------------------------------------ tile loading
@@ -304,15 +294,19 @@ fn load_tile(client: &Client, k: Key) -> Result<Option<ColorImage>, String> {
             }
         }
     }
-    let patience = match k.layer {
-        Layer::Eccc | Layer::Dwd => 45,
-        Layer::Base | Layer::Nexrad => 20,
+    // Seconds allowed for each attempt. The US radar normally answers within a
+    // second or two but now and then stalls while connecting, so the first
+    // attempt is short; the other two draw each picture on request.
+    let (first, retry) = match k.layer {
+        Layer::Base => (20, None),
+        Layer::Nexrad => (10, Some(20)),
+        Layer::Eccc | Layer::Dwd => (45, Some(45)),
     };
-    let get = || client.get_bytes(&url(k), 2 << 20, Duration::from_secs(patience));
-    let bytes = match get() {
+    let get = |secs| client.get_bytes(&url(k), 2 << 20, Duration::from_secs(secs));
+    let bytes = match (get(first), retry) {
         // A dropped connection leaves a hole in the picture; try once more.
-        Err(e) if k.layer != Layer::Base && !e.starts_with("HTTP ") => get()?,
-        r => r?,
+        (Err(e), Some(secs)) if !e.starts_with("HTTP ") => get(secs)?,
+        (r, _) => r?,
     };
     let img = decode_png(&bytes, k.layer)?;
     if let Some(p) = &path {
@@ -1825,18 +1819,14 @@ mod tests {
     #[test]
     fn radar_frames_have_the_times_each_service_expects() {
         let past = |l| url(key(l, When::At(T)));
-        assert!(
-            past(Layer::Nexrad).contains("/ridge::USCOMP-N0Q-202612231420/5/16/10.png"),
-            "{}",
-            past(Layer::Nexrad)
-        );
+        assert!(past(Layer::Nexrad).contains("n0q-t.cgi?"));
+        assert!(past(Layer::Nexrad).ends_with("&TIME=2026-12-23T14:20:00Z"));
         // Canada has pictures at :00, :06, :12, :18, ...
         assert!(past(Layer::Eccc).ends_with("&TIME=2026-12-23T14:18:00Z"));
         assert!(past(Layer::Dwd).ends_with("&TIME=2026-12-23T14:20:00Z"));
         for l in Layer::RADAR {
             assert!(!url(key(l, When::Live(1))).contains("TIME="));
         }
-        assert!(url(key(Layer::Nexrad, When::Live(7))).ends_with(".png?7"));
     }
 
     #[test]

@@ -150,8 +150,9 @@ moon phase, wind arrows and the air-quality gauges are drawn by one of four rend
 - Radar time-lapse: **Play** runs through the last two hours in 10-minute steps and ends on the
   newest picture; drag the slider to look at any moment yourself. The label shows the picture's time
   on your computer's clock. All three radar networks provide past pictures (Canada's are the
-  nearest earlier 6-minute step). Frames download when you first press Play or move the slider;
-  the German and Canadian services take several seconds per picture, so the first pass there is slow.
+  nearest earlier 6-minute step). Frames download when you first press Play or move the slider, so
+  the first pass can take up to a minute, longer for Germany, whose service is the slowest. A
+  picture with missing parts is labelled "incomplete".
 
 ![Map with the radar time-lapse](screenshots/map-xp-blue.png)
 
