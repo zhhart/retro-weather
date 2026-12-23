@@ -223,7 +223,16 @@ pub fn program_path() -> Option<PathBuf> {
             std::env::var_os("WEATHER_UPDATE_TARGET")
                 .map(PathBuf::from)
                 .or_else(|| std::env::current_exe().ok())
-                .map(|p| fs::canonicalize(&p).unwrap_or(p))
+                // Resolve symlinks (a link in ~/bin updates the real files).
+                // Not on Windows, where it adds a \\?\ prefix and the path
+                // is already absolute.
+                .map(|p| {
+                    if cfg!(windows) {
+                        p
+                    } else {
+                        fs::canonicalize(&p).unwrap_or(p)
+                    }
+                })
         })
         .clone()
 }

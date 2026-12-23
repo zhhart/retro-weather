@@ -216,6 +216,34 @@ or Liberation Sans, otherwise egui's built-in font.
 
 More screenshots are in [`screenshots/`](screenshots).
 
+### Updates
+
+From version 0.10.0 the desktop app keeps itself up to date from this repository's
+[GitHub releases](https://github.com/zhhart/retro-weather/releases):
+
+- About 20 seconds after it starts, and every 6 hours while it runs, it asks GitHub for the newest
+  release. When there is a newer one it downloads this platform's archive, checks it against the
+  SHA-256 checksum GitHub publishes for the file, and replaces the programs in place (the whole
+  `Weather.app` on macOS; `weather`, `weather-gui` and `weather-gui-gtk` that are installed next to
+  each other on Windows and Linux). If any step fails, nothing is changed.
+- A notification says when the new version is installed. It takes effect the next time Weather
+  starts; **Settings > Updates > Restart now** restarts it straight away.
+- **Settings > Updates** (a tab in the retro Settings dialog) chooses *Install automatically*
+  (default), *Notify me only* (install from Settings), or *Don't check*, and has *Check now* and
+  *Release notes* buttons.
+- The app must be able to write to its own folder. If it can't (for example a system-wide install
+  under `/usr` or a standard user account and `/Applications`), Settings shows why and links to the
+  release page to download it by hand. On macOS, move `Weather.app` to Applications first: macOS runs
+  apps opened straight from a downloaded zip from a temporary read-only copy.
+- Versions before 0.10.0 have no updater: install 0.10.0 by hand once.
+
+The terminal app updates the same way on request:
+
+```bash
+weather update           # download and install the newest release
+weather update --check   # only report whether one is available
+```
+
 ## Data sources
 
 | Data | Source | Notes |
@@ -333,7 +361,8 @@ weather events --near "Austin, TX" --radius 600   # events within 600 km/mi, nea
 weather events --category wildfires --limit 10
 ```
 
-Run `weather --help` for all options.
+Run `weather --help` for all options. `weather update` installs the newest release (see
+[Updates](#updates)).
 
 Config is stored at `~/.config/weather-cli/config` (Linux, respects `XDG_CONFIG_HOME`),
 `~/Library/Application Support/weather-cli/config` (macOS) or `%APPDATA%\weather-cli\config`
@@ -365,6 +394,9 @@ is the GPU driver and shared libraries rather than the app's own heap.
 - Forecasts are model output; for life-safety decisions, rely on your national weather service.
 - On Windows, use Windows Terminal for the CLI (or pass `--no-color` in legacy consoles). The GUI
   runs without a console window.
+- `packaging/update-smoke.sh` (run by a manual CI job on macOS, Windows and Linux) installs the
+  newest release over a throwaway copy that pretends to be an older version, using
+  `WEATHER_UPDATE_PRETEND_VERSION` and `WEATHER_UPDATE_TARGET`.
 - `packaging/screenshots.sh` (run by a manual CI job) starts the System look with
   `WEATHER_PAGE=<page>` and `WEATHER_WINDOW_INFO=1` and captures its window on macOS and Windows.
 - Theme names describe the era they are inspired by. All artwork and sounds are original and drawn

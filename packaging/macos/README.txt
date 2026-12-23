@@ -26,6 +26,14 @@ Look
   From November 1 to January 31 a holiday scene can be shown above
   every page (Settings > Appearance > Holiday scene).
 
+Updates
+  Weather installs new versions from GitHub by itself and tells you
+  when one is ready (it takes effect the next time the app starts, or
+  use Settings > Updates > Restart now). Keep Weather.app in your
+  Applications folder: an app opened straight from the downloaded zip
+  runs from a temporary read-only copy and cannot update itself.
+  Settings > Updates can switch to "Notify me only" or turn checks off.
+
 Notifications appear in Notification Center (shown as coming from
 Script Editor). Settings are stored in
 ~/Library/Application Support/weather-cli/config and map tiles are cached
