@@ -5,9 +5,10 @@
 //!   picks the best model for the location ("best_match").
 //! * Open-Meteo geocoding API - GeoNames based place and postal code search.
 //! * Open-Meteo air quality   - CAMS (Copernicus Atmosphere Monitoring Service).
-//! * NOAA / National Weather Service alerts API (US locations).
+//! * NOAA / National Weather Service alerts API (US locations). Forecasts from
+//!   the same service are in the `nws` module.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -43,6 +44,9 @@ impl Client {
             ureq::AgentBuilder::new()
                 .timeout_connect(Duration::from_secs(10))
                 .timeout(Duration::from_secs(20))
+                // Map tiles are fetched by a few threads per host; let each
+                // keep its connection instead of reconnecting every time.
+                .max_idle_connections_per_host(4)
                 .user_agent(USER_AGENT)
         };
         let no_proxy = std::env::var("NO_PROXY")
@@ -130,9 +134,10 @@ impl Client {
     }
 
     /// Download a binary resource (map tiles), refusing bodies over `cap` bytes.
-    pub fn get_bytes(&self, url: &str, cap: u64) -> Result<Vec<u8>, String> {
+    pub fn get_bytes(&self, url: &str, cap: u64, timeout: Duration) -> Result<Vec<u8>, String> {
         use std::io::Read;
-        let resp = self.agent_for(url).get(url).call().map_err(|e| match e {
+        let req = self.agent_for(url).get(url).timeout(timeout);
+        let resp = req.call().map_err(|e| match e {
             ureq::Error::Status(code, _) => format!("HTTP {code}"),
             e => e.to_string(),
         })?;
@@ -266,8 +271,14 @@ impl Client {
             &q,
             "application/json",
         )?;
-        let f: Forecast =
+        let mut f: Forecast =
             serde_json::from_str(&text).map_err(|e| format!("bad forecast response: {e}"))?;
+        // With imperial units visibility arrives in feet; the app works in
+        // metres and converts for display.
+        if f.current_units.get("visibility").map(String::as_str) == Some("ft") {
+            f.current.visibility = f.current.visibility.map(|v| v * 0.3048);
+            f.current_units.insert("visibility".into(), "m".into());
+        }
         Ok((f, text))
     }
 
@@ -356,7 +367,41 @@ impl Place {
 
 // ----------------------------------------------------------------- forecast
 
-#[derive(Deserialize, Debug)]
+/// Where US forecasts come from. Places elsewhere always use Open-Meteo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Source {
+    #[default]
+    OpenMeteo,
+    Nws,
+}
+
+impl Source {
+    /// Value in the configuration file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Source::OpenMeteo => "open-meteo",
+            Source::Nws => "nws",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Source> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "open-meteo" | "openmeteo" | "om" => Some(Source::OpenMeteo),
+            "nws" | "noaa" | "weather.gov" => Some(Source::Nws),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::OpenMeteo => "Open-Meteo",
+            Source::Nws => "National Weather Service",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug)]
 pub struct Forecast {
     pub latitude: f64,
     pub longitude: f64,
@@ -372,9 +417,27 @@ pub struct Forecast {
     pub hourly: Hourly,
     #[serde(default)]
     pub daily: Daily,
+    #[serde(skip_deserializing)]
+    pub source: Source,
+    /// Station the current conditions were measured at, when known.
+    #[serde(skip_deserializing)]
+    pub station: Option<String>,
+    /// Set when the chosen source could not be used and another stood in.
+    #[serde(skip_deserializing)]
+    pub note: Option<String>,
 }
 
 impl Forecast {
+    /// Short source label, with the observing station when there is one.
+    pub fn credit(&self) -> String {
+        match (self.source, &self.station) {
+            (Source::Nws, Some(s)) => format!("NWS, {s}"),
+            (Source::Nws, None) => "National Weather Service".into(),
+            _ if self.note.is_some() => "Open-Meteo (NWS unavailable)".into(),
+            _ => "Open-Meteo".into(),
+        }
+    }
+
     /// Index of the first hourly slot at or after the current observation hour.
     pub fn hourly_start(&self) -> usize {
         let key = self.current.time.get(0..13).unwrap_or("");
@@ -392,7 +455,7 @@ impl Forecast {
     }
 }
 
-#[derive(Deserialize, Debug, Default)]
+#[derive(Serialize, Deserialize, Debug, Default)]
 #[serde(default)]
 pub struct Current {
     pub time: String,
@@ -415,7 +478,7 @@ pub struct Current {
     pub uv_index: Num,
 }
 
-#[derive(Deserialize, Debug, Default)]
+#[derive(Serialize, Deserialize, Debug, Default)]
 #[serde(default)]
 pub struct Hourly {
     pub time: Vec<String>,
@@ -433,7 +496,7 @@ pub struct Hourly {
     pub is_day: Vec<Num>,
 }
 
-#[derive(Deserialize, Debug, Default)]
+#[derive(Serialize, Deserialize, Debug, Default)]
 #[serde(default)]
 pub struct Daily {
     pub time: Vec<String>,

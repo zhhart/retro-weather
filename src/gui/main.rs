@@ -1822,8 +1822,10 @@ fn status_bar(app: &App, ui: &mut Ui, rect: Rect, now: f64) {
             _ => {
                 let s = match &app.core.data {
                     Some(d) => format!(
-                        "{:.3}, {:.3}  ·  Open-Meteo · CAMS · NOAA/NWS",
-                        d.loc.lat, d.loc.lon
+                        "{:.3}, {:.3}  ·  {} · CAMS · NOAA/NWS",
+                        d.loc.lat,
+                        d.loc.lon,
+                        d.f.credit()
                     ),
                     None => "Data: Open-Meteo · CAMS · NOAA/NWS".to_string(),
                 };
@@ -1877,7 +1879,7 @@ fn tab_area(app: &mut App, ui: &mut Ui, rect: Rect, now: f64) {
     let tabs = [
         (Tab::Overview, "Overview".to_string()),
         (Tab::Hourly, "Hourly".to_string()),
-        (Tab::Daily, "16-Day".to_string()),
+        (Tab::Daily, "Daily".to_string()),
         (Tab::Air, "Air Quality".to_string()),
         (Tab::Alerts, alerts_label),
         (Tab::Map, "Map".to_string()),
@@ -2098,6 +2100,8 @@ fn map_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) {
         radar_opacity: app.core.settings.radar_opacity,
     };
     let before = opts;
+    app.map.source = app.core.settings.us_source;
+    app.map.clock12 = app.core.clock12();
     let action = app
         .map
         .show(ui, rect, th, &client, &markers, &evs, &mut opts, imperial);
@@ -2486,7 +2490,8 @@ impl App {
             }
             Action::OpenUrl(u) => ctx.open_url(egui::OpenUrl::new_tab(u)),
             Action::Ok | Action::Apply => {
-                let units_changed = self.dialog.draft.units != self.core.settings.units;
+                let refetch = self.dialog.draft.units != self.core.settings.units
+                    || self.dialog.draft.us_source != self.core.settings.us_source;
                 self.core.settings = self.dialog.draft.clone();
                 self.core.cfg.favorites = self.dialog.favorites.clone();
                 self.core.cfg.set_home(self.dialog.home.as_ref());
@@ -2496,7 +2501,7 @@ impl App {
                     self.set_theme(self.dialog.theme);
                     self.dialog.theme = self.theme;
                 }
-                if units_changed && self.core.data.is_some() {
+                if refetch && self.core.data.is_some() {
                     self.core.refresh();
                 }
                 if matches!(a, Action::Ok) {

@@ -8,6 +8,7 @@ use eframe::egui::{
     self, Align2, Color32, Id, Key, Order, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder,
     Vec2,
 };
+use weather::api::Source;
 use weather::config::{Config, Favorite};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -89,6 +90,8 @@ pub const SCENES: [(Option<Scene>, &str, &str); 4] = [
 pub struct Settings {
     /// None = automatic by country, Some(true) = imperial.
     pub units: Option<bool>,
+    /// Where forecasts for US places come from.
+    pub us_source: Source,
     /// None = automatic, Some(true) = 12-hour.
     pub clock12: Option<bool>,
     /// Minutes between automatic refreshes; 0 disables.
@@ -141,6 +144,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             units: None,
+            us_source: Source::default(),
             clock12: None,
             refresh_mins: 15,
             open_home: true,
@@ -181,6 +185,11 @@ impl Settings {
         let num = |k: &str, def: u32| get(k).and_then(|v| v.parse().ok()).unwrap_or(def);
         Settings {
             units: cfg.units.as_deref().map(|u| u == "imperial"),
+            us_source: cfg
+                .us_source
+                .as_deref()
+                .and_then(Source::parse)
+                .unwrap_or_default(),
             clock12: cfg.clock.as_deref().map(|c| c == "12"),
             refresh_mins: num("refresh_mins", d.refresh_mins),
             open_home: flag("open_home", d.open_home),
@@ -235,6 +244,9 @@ impl Settings {
                 "metric".into()
             }
         });
+        // The default is not written, so it stays out of untouched files.
+        cfg.us_source =
+            (self.us_source != Source::default()).then(|| self.us_source.key().to_string());
         cfg.clock = self
             .clock12
             .map(|c| if c { "12".into() } else { "24".into() });
@@ -494,16 +506,17 @@ impl Dialog {
     fn general(&mut self, ui: &mut Ui, r: Rect, th: &Theme, themes: &[std::rc::Rc<Theme>]) {
         let p = ui.painter().clone();
         let d = &mut self.draft;
-        let half = (r.width() - 12.0) / 2.0;
+        let w = r.width() - 24.0;
+        let (w1, w2, w3) = (w * 0.32, w * 0.31, w * 0.37);
         let g1 = group(
             &p,
-            Rect::from_min_size(r.min, Vec2::new(half, 92.0)),
+            Rect::from_min_size(r.min, Vec2::new(w1, 92.0)),
             "Units",
             th,
         );
         for (i, (label, v)) in [
             ("Automatic (by country)", None),
-            ("Imperial (°F, mph, inches)", Some(true)),
+            ("Imperial (°F, mph, in)", Some(true)),
             ("Metric (°C, km/h, mm)", Some(false)),
         ]
         .iter()
@@ -522,12 +535,12 @@ impl Dialog {
         }
         let g2 = group(
             &p,
-            Rect::from_min_size(r.min + Vec2::new(half + 12.0, 0.0), Vec2::new(half, 92.0)),
+            Rect::from_min_size(r.min + Vec2::new(w1 + 12.0, 0.0), Vec2::new(w2, 92.0)),
             "Clock",
             th,
         );
         for (i, (label, v)) in [
-            ("Automatic (12-hour with imperial units)", None),
+            ("Automatic (by units)", None),
             ("12-hour (3:00 PM)", Some(true)),
             ("24-hour (15:00)", Some(false)),
         ]
@@ -543,6 +556,25 @@ impl Dialog {
                 th,
             ) {
                 d.clock12 = *v;
+            }
+        }
+        let g5 = group(
+            &p,
+            Rect::from_min_size(r.min + Vec2::new(w1 + w2 + 24.0, 0.0), Vec2::new(w3, 92.0)),
+            "US forecasts from",
+            th,
+        );
+        crate::glossary::zone(g5, "us_source");
+        for (i, s) in [Source::OpenMeteo, Source::Nws].iter().enumerate() {
+            if draw::radio(
+                ui,
+                g5.min + Vec2::new(0.0, i as f32 * 21.0),
+                Id::new(("us-source", i)),
+                s.name(),
+                d.us_source == *s,
+                th,
+            ) {
+                d.us_source = *s;
             }
         }
         let g3 = group(

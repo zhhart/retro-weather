@@ -70,6 +70,8 @@ pub fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "ev_size" => ("Event size", "For fires, the area burned. For storms, the strongest sustained wind near the centre (averaged over one minute). For earthquakes, the magnitude. For icebergs, the area."),
         "ev_dist" => ("Distance", "Straight-line distance from the place you are viewing to the closest reported point of the event, and the compass direction toward it."),
         "eonet" => ("NASA EONET", "The Earth Observatory Natural Event Tracker: a free NASA service that gathers natural events reported by agencies worldwide (fire services, the Joint Typhoon Warning Center, the Smithsonian volcano programme and others) into one feed. Locations are approximate, and an event can appear hours or days after it starts."),
+        "us_source" => ("US forecast source", "Open-Meteo blends the US models with other national weather services, looks 16 days ahead and includes the UV index. The National Weather Service forecast is written by the local US forecast office and shows conditions measured at the nearest station; it covers about 7 days and has no UV index. Places outside the US always use Open-Meteo."),
+        "radar_time" => ("Radar time", "Move the slider to see earlier radar pictures, or press Play to run through the last two hours. Pictures are 10 minutes apart; the right end is the newest one."),
         "radar_opacity" => ("Radar opacity", "How solid the radar colours are drawn. Lower it to see city names, roads and borders through the rain and snow colours."),
         _ => return None,
     })

@@ -5,7 +5,7 @@ mod render;
 use render::Ctx;
 use std::io::IsTerminal;
 use std::process::ExitCode;
-use weather::api::{AirQuality, Alert, Client};
+use weather::api::{AirQuality, Alert, Client, Source};
 use weather::config::Config;
 use weather::location::{imperial_country, maybe_us, resolve_query, Location};
 use weather::util;
@@ -41,11 +41,13 @@ OPTIONS:
     -u, --units <SYSTEM>   metric | imperial (default: imperial for US, else metric)
     -m, --metric           Shortcut for --units metric
     -i, --imperial         Shortcut for --units imperial
+        --source <NAME>    US forecasts from open-meteo (default) or nws, the
+                           National Weather Service (about 7 days, no UV index)
         --12h | --24h      Clock format (default: 12h for imperial, else 24h)
         --lat <DEG>        Latitude  (use with --lon)
         --lon <DEG>        Longitude (use with --lat)
     -s, --search <NAME>    List matching places with coordinates
-        --save             Save the location (and units/clock flags) as default
+        --save             Save the location (and units/clock/source flags) as default
         --no-color         Disable colours (also honours NO_COLOR)
         --no-icons         Disable emoji icons
     -h, --help             Show this help
@@ -59,6 +61,8 @@ DATA SOURCES (free, open, no API key):
     Forecasts    Open-Meteo (open-meteo.com), best-match blend of national
                  weather service models: NOAA GFS/HRRR, ECMWF, DWD ICON,
                  Meteo-France, JMA, Environment Canada GEM and others.
+                 US places can use the National Weather Service instead
+                 (api.weather.gov; see --source).
     Places       Open-Meteo geocoding (GeoNames).
     Air quality  Copernicus Atmosphere Monitoring Service (CAMS).
     Alerts       NOAA National Weather Service (api.weather.gov).
@@ -88,6 +92,7 @@ struct Opts {
     json: bool,
     units: Option<String>,
     clock: Option<String>,
+    source: Option<Source>,
     lat: Option<f64>,
     lon: Option<f64>,
     search: Option<String>,
@@ -186,6 +191,13 @@ fn parse_args() -> Result<Option<Opts>, String> {
                         ))
                     }
                 }
+            }
+            "--source" => {
+                let v = req(&args, &mut i, inline, "--source")?;
+                o.source = Some(
+                    Source::parse(&v)
+                        .ok_or_else(|| format!("unknown source '{v}' (use open-meteo or nws)"))?,
+                );
             }
             "--12h" => o.clock = Some("12".into()),
             "--24h" => o.clock = Some("24".into()),
@@ -557,6 +569,9 @@ fn run() -> Result<(), String> {
         if o.clock.is_some() {
             cfg.clock = o.clock.clone();
         }
+        if let Some(s) = o.source {
+            cfg.us_source = Some(s.key().into());
+        }
         let p = cfg.save()?;
         eprintln!(
             "{}",
@@ -594,6 +609,11 @@ fn run() -> Result<(), String> {
         .max(hours_needed.div_ceil(24))
         .clamp(1, 16) as u32;
 
+    let source = o
+        .source
+        .or_else(|| cfg.us_source.as_deref().and_then(Source::parse))
+        .unwrap_or_default();
+
     // Fetch all sources concurrently.
     type R<T> = Option<Result<T, String>>;
     let (fc, aq, al): (
@@ -603,7 +623,7 @@ fn run() -> Result<(), String> {
     ) = std::thread::scope(|s| {
         let air = want_air.then(|| s.spawn(|| client.air_quality(loc.lat, loc.lon)));
         let alr = want_alerts.then(|| s.spawn(|| client.nws_alerts(loc.lat, loc.lon)));
-        let fc = client.forecast(loc.lat, loc.lon, imperial, days);
+        let fc = weather::nws::forecast_from(source, &client, &loc, imperial, days);
         (fc, air.map(join), alr.map(join))
     });
     let (forecast, forecast_raw) = fc?;
@@ -663,7 +683,13 @@ fn run() -> Result<(), String> {
             None => {}
         }
     }
-    out.push_str(&ctx.dim("\n Data: Open-Meteo.com (CC BY 4.0), CAMS, NOAA/NWS\n"));
+    if let Some(n) = &forecast.note {
+        out.push_str(&ctx.dim(&format!("\n {n}\n")));
+    }
+    out.push_str(&ctx.dim(&match forecast.source {
+        Source::Nws => format!("\n Data: {}; CAMS via Open-Meteo.com\n", forecast.credit()),
+        Source::OpenMeteo => "\n Data: Open-Meteo.com (CC BY 4.0), CAMS, NOAA/NWS\n".into(),
+    }));
     print!("{out}");
     Ok(())
 }

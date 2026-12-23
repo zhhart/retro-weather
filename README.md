@@ -137,7 +137,7 @@ moon phase, wind arrows and the air-quality gauges are drawn by one of four rend
   visibility, clouds, UV, rain today), and sun & moon
 - Overview: alert banner, next-hours cards, extended forecast cards
 - Hourly: 48-hour temperature chart with precipitation-chance bars, plus a scrolling hourly table
-- 16-Day: daily table with temperature range bars, rain, wind, gusts, UV, and sunrise/sunset
+- Daily: daily table (up to 16 days) with temperature range bars, rain, wind, gusts, UV, and sunrise/sunset
 - Air Quality: US EPA and European AQI gauges with 24-hour peaks, pollutant bars against WHO
   guideline levels, and pollen
 - Alerts: full NWS alert text, instructions, and affected areas (US only)
@@ -147,8 +147,13 @@ moon phase, wind arrows and the air-quality gauges are drawn by one of four rend
   government radar networks: NOAA NEXRAD (US), Environment and Climate Change Canada, and
   Deutscher Wetterdienst (Germany). Other regions have no open radar feed, so only markers show
   there. Base map tiles are cached on disk for a week; radar refreshes every 5 minutes.
+- Radar time-lapse: **Play** runs through the last two hours in 10-minute steps and ends on the
+  newest picture; drag the slider to look at any moment yourself. The label shows the picture's time
+  on your computer's clock. All three radar networks provide past pictures (Canada's are the
+  nearest earlier 6-minute step). Frames download when you first press Play or move the slider;
+  the German and Canadian services take several seconds per picture, so the first pass there is slow.
 
-![Map with radar](screenshots/map-xp-blue.png)
+![Map with the radar time-lapse](screenshots/map-xp-blue.png)
 
   The **radar opacity slider** next to the Radar checkbox fades the radar (10-100%, remembered
   between sessions) so city names, roads and borders stay readable underneath.
@@ -199,8 +204,8 @@ MP3, OGG Vorbis or FLAC files (first 15 seconds play) and set the volume. Previe
 freezing rain, watches vs warnings, and so on) for a plain-language explanation. Terms with an
 explanation have a dotted underline. Turn this off in Settings.
 
-**Settings** dialog (toolbar): units, clock format, auto refresh, theme, tooltips, start-up location,
-favorites, notification rules and delivery, sounds, and natural events (categories, "near"
+**Settings** dialog (toolbar): units, clock format, US forecast source, auto refresh, theme, tooltips,
+start-up location, favorites, notification rules and delivery, sounds, and natural events (categories, "near"
 distance, notifications, refresh interval: every 15, 30 (default), 60 or 120 minutes, separate
 from the forecast refresh; the last feed is cached on disk so the tab opens instantly). Everything is saved to the config file
 shared with the CLI.
@@ -249,6 +254,7 @@ weather update --check   # only report whether one is available
 | Data | Source | Notes |
 |---|---|---|
 | Current conditions, hourly (up to 16 days) and daily forecasts | [Open-Meteo](https://open-meteo.com) forecast API | "best match" blend of national weather service models: NOAA GFS/HRRR, ECMWF IFS, DWD ICON, Meteo-France, JMA, Environment Canada GEM, and others. Open-source server, CC BY 4.0 data. |
+| US forecasts and current conditions (optional) | [National Weather Service API](https://www.weather.gov/documentation/services-web-api) | Choose it in Settings ("US forecasts from") or with `--source nws`. See below. |
 | Place / postal code search | Open-Meteo geocoding | GeoNames database |
 | Air quality and pollen | Open-Meteo air quality API | Copernicus Atmosphere Monitoring Service (CAMS). Pollen is Europe only. |
 | Severe weather alerts | [NOAA National Weather Service](https://www.weather.gov/documentation/services-web-api) | Official US alerts (watches, warnings, advisories). US locations only. |
@@ -368,6 +374,28 @@ Config is stored at `~/.config/weather-cli/config` (Linux, respects `XDG_CONFIG_
 `~/Library/Application Support/weather-cli/config` (macOS) or `%APPDATA%\weather-cli\config`
 (Windows).
 
+### National Weather Service forecasts
+
+For places in the US and its territories you can switch from Open-Meteo to the National Weather
+Service API (api.weather.gov, free, no key). Set **US forecasts from** in Settings, or:
+
+```bash
+weather --source nws "Denver, CO"          # this time
+weather --source nws --save "Denver, CO"   # and from now on
+```
+
+| | Open-Meteo (default) | National Weather Service |
+|---|---|---|
+| Forecast | Blend of several countries' models | Issued by the local US forecast office |
+| Current conditions | Model analysis | Measured at a nearby station, which is named |
+| Length | Up to 16 days | About 7 days |
+| UV index | Yes | No (shown as `--`) |
+| Precipitation amounts | Hourly | Totals for up to 6 hours, spread evenly over the hours |
+
+Places outside the US always use Open-Meteo, as do place search and air quality. If the National
+Weather Service does not answer, the app falls back to Open-Meteo and says so. Sunrise and sunset
+are calculated by the app when this source is used.
+
 ## Memory
 
 The desktop app keeps its own heap at roughly 6-8 MiB. Measures that keep it there:
@@ -375,8 +403,10 @@ The desktop app keeps its own heap at roughly 6-8 MiB. Measures that keep it the
 - Themes are shared (`Rc`) instead of copied each frame; gradient and icon meshes are allocated at
   their final size; pixel-art icons are rasterised once and cached; the hourly table only lays out
   visible rows; the broadcast ticker text is rebuilt only when the forecast changes.
-- Map tiles: at most 64 base and 48 radar textures (256 KiB each) with least-recently-used
-  eviction; fully transparent radar tiles are never uploaded; all map textures are freed after the
+- Map tiles: at most 16 MiB of base map and 32 MiB of radar textures with least-recently-used
+  eviction; the radar time-lapse may use up to 128 MiB more while it is in use (coarser tiles are
+  used on large windows to stay within that) and gives it back a minute after you return to the
+  newest picture; fully transparent radar tiles are never uploaded; all map textures are freed after the
   map has been hidden for a minute; base tiles are cached on disk rather than in memory.
 - On Linux (glibc), the number of malloc arenas is capped and freed memory is returned to the OS
   after a forecast loads or map textures are released.

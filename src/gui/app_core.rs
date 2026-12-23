@@ -271,6 +271,7 @@ impl Core {
         let (tx, rx) = channel();
         let client = self.client.clone();
         let units = self.settings.units;
+        let source = self.settings.us_source;
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             let res = (|| -> Result<Data, String> {
@@ -289,7 +290,7 @@ impl Core {
                 let (fc, aq, al) = std::thread::scope(|s| {
                     let aq = s.spawn(|| client.air_quality(loc.lat, loc.lon));
                     let al = us.then(|| s.spawn(|| client.nws_alerts(loc.lat, loc.lon)));
-                    let fc = client.forecast(loc.lat, loc.lon, imperial, 16);
+                    let fc = weather::nws::forecast_from(source, &client, &loc, imperial, 16);
                     let aq = aq.join().unwrap_or_else(|_| Err("worker failed".into()));
                     let al = al.map(|h| h.join().unwrap_or_else(|_| Err("worker failed".into())));
                     (fc, aq, al)
@@ -502,17 +503,8 @@ pub fn local_date() -> (i64, u32, u32) {
 }
 
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    // Howard Hinnant's algorithm.
-    let z = z + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
+    let (y, m, d) = weather::util::civil_from_days(z);
+    (y, m as u32, d as u32)
 }
 
 /// Local UTC offset in seconds (0 if unknown).

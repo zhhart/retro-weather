@@ -382,7 +382,10 @@ fn sidebar_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, side: Rect, th: &Th
         p,
         Pos2::new(side.left() + 18.0, foot),
         Align2::LEFT_CENTER,
-        "Data: Open-Meteo · CAMS · NWS · NASA",
+        match &app.core.data {
+            Some(d) if d.f.source == weather::api::Source::Nws => "Data: NWS · CAMS · NASA",
+            _ => "Data: Open-Meteo · CAMS · NWS · NASA",
+        },
         10.0,
         hex(0xB9CCF0),
         false,

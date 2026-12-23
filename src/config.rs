@@ -50,6 +50,8 @@ pub struct Config {
     pub lon: Option<f64>,
     pub country_code: Option<String>,
     pub units: Option<String>,
+    /// Forecast source for US places ("open-meteo" or "nws").
+    pub us_source: Option<String>,
     pub clock: Option<String>,
     pub theme: Option<String>,
     pub favorites: Vec<Favorite>,
@@ -111,6 +113,7 @@ impl Config {
                 "lon" => self.lon = v.parse().ok(),
                 "country_code" => self.country_code = Some(v),
                 "units" => self.units = Some(v),
+                "us_source" => self.us_source = Some(v),
                 "clock" => self.clock = Some(v),
                 "theme" => self.theme = Some(v),
                 "favorite" => {
@@ -138,6 +141,7 @@ impl Config {
         put("lon", self.lon.map(|v| v.to_string()));
         put("country_code", self.country_code.clone());
         put("units", self.units.clone());
+        put("us_source", self.us_source.clone());
         put("clock", self.clock.clone());
         put("theme", self.theme.clone());
         for f in &self.favorites {

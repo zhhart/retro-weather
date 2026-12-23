@@ -132,7 +132,8 @@ impl Surface {
         let repaint = Arc::new(AtomicBool::new(true));
         let flag = repaint.clone();
         ctx.set_request_repaint_callback(move |info| {
-            if info.delay < Duration::from_millis(500) {
+            // Delayed requests are timed by `next_due`.
+            if info.delay < Duration::from_millis(10) {
                 flag.store(true, Ordering::Relaxed);
             }
         });

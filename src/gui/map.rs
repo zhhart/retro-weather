@@ -17,21 +17,44 @@ use std::f64::consts::PI;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
-use weather::api::{Brief, Client};
+use weather::api::{Brief, Client, Source};
 use weather::config::Favorite;
 use weather::eonet::Event;
+use weather::location::Location;
 
 const TILE: f32 = 256.0;
-/// Most textures kept per layer group; older ones are evicted (each is 256 KiB of GPU memory).
-const MAX_BASE_TEXTURES: usize = 64;
-const MAX_RADAR_TEXTURES: usize = 48;
+/// Texture memory kept for the base map and the radar; the least recently
+/// used tiles beyond it are evicted. Radar frames for the time-lapse are only
+/// held while it is in use, and `loop_zoom` keeps them within their budget.
+const BASE_BYTES: usize = 16 << 20;
+const RADAR_BYTES: usize = 32 << 20;
+const LOOP_BYTES: usize = 128 << 20;
 const MAX_ZOOM: f32 = 13.0;
 const MIN_ZOOM: f32 = 2.0;
 const RADAR_MAX_Z: u8 = 9;
-/// Download threads per queue. OpenStreetMap's tile policy allows at most
-/// two, so the base map and the radar overlays each get their own pair.
-const WORKERS_PER_QUEUE: usize = 2;
+/// Download threads for the base map. OpenStreetMap's tile policy
+/// allows at most two.
+const BASE_WORKERS: usize = 2;
+/// Download threads for each radar service.
+const RADAR_WORKERS: usize = 4;
+/// Wait before a radar tile that failed is requested again.
+const RADAR_RETRY: Duration = Duration::from_secs(20);
 const BASE_CACHE_DAYS: u64 = 7;
+
+/// Radar time-lapse: two hours in steps of ten minutes, then the live picture.
+/// All three services keep at least three hours.
+const FRAME_STEP: u32 = 10;
+const PAST_FRAMES: usize = 12;
+const FRAMES: usize = PAST_FRAMES + 1;
+/// Age in minutes at which every service has published a picture.
+const PUBLISH_DELAY: u32 = 12;
+const FRAME_TIME: Duration = Duration::from_millis(350);
+/// Pause on the newest picture before the loop starts over.
+const LAST_FRAME_TIME: Duration = Duration::from_millis(1400);
+/// Wait this long for a slow picture before skipping it.
+const FRAME_PATIENCE: Duration = Duration::from_secs(3);
+/// Frames stay in memory this long after the time-lapse was last used.
+const LOOP_KEEP: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Layer {
@@ -53,6 +76,58 @@ impl Layer {
             Layer::Dwd => (2.0, 46.5, 16.5, 55.5),
         }
     }
+
+    /// Download queue: a slow service must not hold up the others.
+    fn queue(self) -> usize {
+        self as usize
+    }
+
+    /// The Canadian and German maps are drawn on request, which takes seconds
+    /// whatever the size, so they are fetched as fewer, larger tiles: one zoom
+    /// level up at twice the resolution.
+    fn tile_px(self) -> usize {
+        match self {
+            Layer::Base | Layer::Nexrad => 256,
+            Layer::Eccc | Layer::Dwd => 512,
+        }
+    }
+
+    /// Tile level to fetch for a map zoom level.
+    fn tile_z(self, z: u8) -> u8 {
+        match self {
+            Layer::Base => z,
+            Layer::Nexrad => z.min(RADAR_MAX_Z),
+            Layer::Eccc | Layer::Dwd => z.min(RADAR_MAX_Z).saturating_sub(1),
+        }
+    }
+
+    fn tile_bytes(self) -> usize {
+        self.tile_px() * self.tile_px() * 4
+    }
+}
+
+/// Which picture of a layer a tile belongs to.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum When {
+    /// The base map, which has no time.
+    Base,
+    /// Newest radar, fetched in this 5-minute slot.
+    Live(u32),
+    /// Radar at a past time, in minutes since 1970 (UTC).
+    At(u32),
+}
+
+/// Times of the past radar frames, oldest first.
+fn timeline(now_min: u32) -> [u32; PAST_FRAMES] {
+    let last = now_min.saturating_sub(PUBLISH_DELAY) / FRAME_STEP * FRAME_STEP;
+    std::array::from_fn(|i| last - (PAST_FRAMES - 1 - i) as u32 * FRAME_STEP)
+}
+
+/// (year, month, day, hour, minute) of a time in minutes since 1970.
+fn civil(min: i64) -> (i64, i64, i64, i64, i64) {
+    let (y, m, d) = weather::util::civil_from_days(min.div_euclid(1440));
+    let t = min.rem_euclid(1440);
+    (y, m, d, t / 60, t % 60)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -61,8 +136,7 @@ struct Key {
     z: u8,
     x: u32,
     y: u32,
-    /// Radar refresh period (5-minute slot); 0 for the base map.
-    epoch: u32,
+    when: When,
 }
 
 // --------------------------------------------------------------- geometry
@@ -101,20 +175,47 @@ fn intersects(layer: Layer, z: u8, x: u32, y: u32) -> bool {
 fn url(k: Key) -> String {
     match k.layer {
         Layer::Base => format!("https://tile.openstreetmap.org/{}/{}/{}.png", k.z, k.x, k.y),
-        Layer::Nexrad => format!(
-            "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{}/{}/{}.png?{}",
-            k.z, k.x, k.y, k.epoch
-        ),
-        Layer::Eccc | Layer::Dwd => {
-            let (a, b, c, d) = tile_bbox_m(k.z, k.x, k.y);
-            let (base, layer) = if k.layer == Layer::Eccc {
-                ("https://geo.weather.gc.ca/geomet", "RADAR_1KM_RRAI")
-            } else {
-                ("https://maps.dwd.de/geoserver/dwd/wms", "dwd:Niederschlagsradar")
+        Layer::Nexrad => {
+            let (name, tail) = match k.when {
+                When::At(t) => {
+                    let (y, m, d, h, mi) = civil(t as i64);
+                    (
+                        format!("ridge::USCOMP-N0Q-{y:04}{m:02}{d:02}{h:02}{mi:02}"),
+                        String::new(),
+                    )
+                }
+                When::Live(slot) => ("nexrad-n0q-900913".into(), format!("?{slot}")),
+                When::Base => ("nexrad-n0q-900913".into(), String::new()),
             };
             format!(
+                "https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/{name}/{}/{}/{}.png{tail}",
+                k.z, k.x, k.y
+            )
+        }
+        Layer::Eccc | Layer::Dwd => {
+            let (a, b, c, d) = tile_bbox_m(k.z, k.x, k.y);
+            // Canada publishes every 6 minutes and only answers for exact
+            // times; Germany publishes every 5.
+            let (base, layer, step) = if k.layer == Layer::Eccc {
+                ("https://geo.weather.gc.ca/geomet", "RADAR_1KM_RRAI", 6)
+            } else {
+                (
+                    "https://maps.dwd.de/geoserver/dwd/wms",
+                    "dwd:Niederschlagsradar",
+                    5,
+                )
+            };
+            let time = match k.when {
+                When::At(t) => {
+                    let (y, m, d, h, mi) = civil((t / step * step) as i64);
+                    format!("&TIME={y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:00Z")
+                }
+                _ => String::new(),
+            };
+            let px = k.layer.tile_px();
+            format!(
                 "{base}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS={layer}&STYLES=&CRS=EPSG:3857\
-                 &BBOX={a:.1},{b:.1},{c:.1},{d:.1}&WIDTH=256&HEIGHT=256&FORMAT=image/png&TRANSPARENT=TRUE"
+                 &BBOX={a:.1},{b:.1},{c:.1},{d:.1}&WIDTH={px}&HEIGHT={px}&FORMAT=image/png&TRANSPARENT=TRUE{time}"
             )
         }
     }
@@ -122,8 +223,6 @@ fn url(k: Key) -> String {
 
 // ------------------------------------------------------------ tile loading
 
-/// Decode a PNG to RGBA. Returns None for images that are fully transparent
-/// (common for radar tiles with no precipitation), so no texture is kept.
 /// Tint that draws the radar at `opacity` percent. Textures are
 /// premultiplied, so every channel is scaled by the same factor; a tint with
 /// gamma-encoded colour but linear alpha (`Color32::from_white_alpha`) adds
@@ -133,6 +232,8 @@ fn radar_tint(opacity: u32) -> Color32 {
     Color32::from_rgba_premultiplied(a, a, a, a)
 }
 
+/// Decode a PNG to RGBA. Returns None for images that are fully transparent
+/// (common for radar tiles with no precipitation), so no texture is kept.
 fn decode_png(bytes: &[u8], layer: Layer) -> Result<Option<ColorImage>, String> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -203,7 +304,16 @@ fn load_tile(client: &Client, k: Key) -> Result<Option<ColorImage>, String> {
             }
         }
     }
-    let bytes = client.get_bytes(&url(k), 1 << 20)?;
+    let patience = match k.layer {
+        Layer::Eccc | Layer::Dwd => 45,
+        Layer::Base | Layer::Nexrad => 20,
+    };
+    let get = || client.get_bytes(&url(k), 2 << 20, Duration::from_secs(patience));
+    let bytes = match get() {
+        // A dropped connection leaves a hole in the picture; try once more.
+        Err(e) if k.layer != Layer::Base && !e.starts_with("HTTP ") => get()?,
+        r => r?,
+    };
     let img = decode_png(&bytes, k.layer)?;
     if let Some(p) = &path {
         if let Some(dir) = p.parent() {
@@ -226,16 +336,23 @@ struct Loaded {
     image: Result<Option<ColorImage>, String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Blank {
+    /// Downloaded, but there is nothing on it.
+    Clear,
+    Failed,
+}
+
 struct Tiles {
     textures: HashMap<Key, (TextureHandle, u64)>,
-    /// Tiles known to be empty or failed, with when we learned it.
-    empty: HashMap<Key, Instant>,
+    /// Tiles without a picture, with when we learned it.
+    empty: HashMap<Key, (Instant, Blank)>,
     inflight: HashSet<Key>,
-    /// [base map, radar]
-    queues: [Arc<Queue>; 2],
+    /// One per layer.
+    queues: [Arc<Queue>; 4],
     tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
-    started: bool,
+    started: [bool; 4],
     frame: u64,
 }
 
@@ -246,21 +363,27 @@ impl Tiles {
             textures: HashMap::new(),
             empty: HashMap::new(),
             inflight: HashSet::new(),
-            queues: [Arc::new(Queue::default()), Arc::new(Queue::default())],
+            queues: Default::default(),
             tx,
             rx,
-            started: false,
+            started: [false; 4],
             frame: 0,
         }
     }
 
-    fn start(&mut self, client: &Client, ctx: &egui::Context) {
-        if self.started {
+    /// Start the download threads of a queue the first time it has work.
+    fn start(&mut self, qi: usize, client: &Client, ctx: &egui::Context) {
+        if std::mem::replace(&mut self.started[qi], true) {
             return;
         }
-        self.started = true;
-        for q in &self.queues {
-            for _ in 0..WORKERS_PER_QUEUE {
+        {
+            let q = &self.queues[qi];
+            let workers = if qi == Layer::Base.queue() {
+                BASE_WORKERS
+            } else {
+                RADAR_WORKERS
+            };
+            for _ in 0..workers {
                 let (q, tx, client, ctx) =
                     (q.clone(), self.tx.clone(), client.clone(), ctx.clone());
                 std::thread::Builder::new()
@@ -307,8 +430,11 @@ impl Tiles {
                     let tex = ctx.load_texture(name, img, TextureOptions::LINEAR);
                     self.textures.insert(l.key, (tex, self.frame));
                 }
-                _ => {
-                    self.empty.insert(l.key, Instant::now());
+                Ok(None) => {
+                    self.empty.insert(l.key, (Instant::now(), Blank::Clear));
+                }
+                Err(_) => {
+                    self.empty.insert(l.key, (Instant::now(), Blank::Failed));
                 }
             }
         }
@@ -323,26 +449,42 @@ impl Tiles {
     }
 
     fn is_empty(&self, k: &Key) -> bool {
-        // Failed/empty tiles are retried after a while (base) or next radar epoch.
-        self.empty
-            .get(k)
-            .map(|t| t.elapsed() < Duration::from_secs(600))
-            .unwrap_or(false)
+        // Failed radar is retried soon, other blanks after ten minutes.
+        self.empty.get(k).is_some_and(|(t, why)| {
+            let wait = match (why, k.layer) {
+                (Blank::Failed, l) if l != Layer::Base => RADAR_RETRY,
+                _ => Duration::from_secs(600),
+            };
+            t.elapsed() < wait
+        })
+    }
+
+    /// The download finished, with or without a picture.
+    fn settled(&self, k: &Key) -> bool {
+        self.textures.contains_key(k) || self.empty.contains_key(k)
+    }
+
+    fn failed(&self, k: &Key) -> bool {
+        matches!(self.empty.get(k), Some((_, Blank::Failed)))
+    }
+
+    /// Keep these tiles from being evicted as unused.
+    fn touch(&mut self, keys: impl Iterator<Item = Key>) {
+        for k in keys {
+            self.get(k);
+        }
     }
 
     /// Replace the work queue with the tiles needed now (most important last).
     /// Keys still waiting in the old queue are forgotten; keys a worker has
     /// already taken stay in flight until their result arrives.
-    fn request(&mut self, wanted: Vec<Key>) {
+    fn request(&mut self, wanted: Vec<Key>, client: &Client, ctx: &egui::Context) {
         for (qi, queue) in self.queues.clone().iter().enumerate() {
             let mut q = queue.wanted.lock().unwrap_or_else(|e| e.into_inner());
             for k in q.drain(..) {
                 self.inflight.remove(&k);
             }
-            for &k in wanted
-                .iter()
-                .filter(|k| (k.layer != Layer::Base) == (qi == 1))
-            {
+            for &k in wanted.iter().filter(|k| k.layer.queue() == qi) {
                 if !self.textures.contains_key(&k)
                     && !self.inflight.contains(&k)
                     && !self.is_empty(&k)
@@ -351,34 +493,151 @@ impl Tiles {
                     q.push(k);
                 }
             }
+            let work = !q.is_empty();
             drop(q);
-            queue.signal.notify_all();
+            if work {
+                self.start(qi, client, ctx);
+                queue.signal.notify_all();
+            }
         }
     }
 
-    /// Evict least-recently-used textures beyond the per-group limits and
-    /// radar textures from older refresh periods.
-    fn evict(&mut self, epoch: u32) {
+    /// Drop radar pictures that are no longer needed, then the least recently
+    /// used tiles beyond the memory limits.
+    fn evict(&mut self, keep: impl Fn(When) -> bool, radar_bytes: usize) {
         self.textures
-            .retain(|k, _| k.layer == Layer::Base || k.epoch == epoch);
-        self.empty.retain(|k, t| {
-            (k.layer == Layer::Base || k.epoch == epoch) && t.elapsed() < Duration::from_secs(600)
+            .retain(|k, _| k.when == When::Base || keep(k.when));
+        self.empty.retain(|k, (t, _)| match k.when {
+            When::Base => t.elapsed() < Duration::from_secs(600),
+            w => keep(w),
         });
-        for (radar, cap) in [(false, MAX_BASE_TEXTURES), (true, MAX_RADAR_TEXTURES)] {
+        for (radar, cap) in [(false, BASE_BYTES), (true, radar_bytes)] {
             let mut keys: Vec<(u64, Key)> = self
                 .textures
                 .iter()
                 .filter(|(k, _)| (k.layer != Layer::Base) == radar)
                 .map(|(k, (_, f))| (*f, *k))
                 .collect();
-            if keys.len() > cap {
+            let mut total: usize = keys.iter().map(|(_, k)| k.layer.tile_bytes()).sum();
+            if total > cap {
                 keys.sort_by_key(|(f, _)| *f);
-                for (_, k) in &keys[..keys.len() - cap] {
+                for (_, k) in &keys {
+                    if total <= cap {
+                        break;
+                    }
                     self.textures.remove(k);
+                    total -= k.layer.tile_bytes();
                 }
             }
         }
     }
+}
+
+// -------------------------------------------------------------- time-lapse
+
+/// State of the radar time-lapse.
+struct Playback {
+    playing: bool,
+    /// Selected frame time (minutes since 1970); None is the live picture.
+    pos: Option<u32>,
+    /// Where the user left the slider, so that it is not moved under them.
+    slider: f32,
+    /// When the next frame is due.
+    due: Instant,
+    used: Option<Instant>,
+    /// Picture last drawn completely, held while the next one loads.
+    shown: Option<When>,
+    /// Frames downloaded for the current view.
+    loaded: usize,
+    /// The selected frame has not finished downloading.
+    waiting: bool,
+    /// Part of the selected frame could not be downloaded.
+    gaps: bool,
+}
+
+/// What the playback controls display.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RadarStatus {
+    pub playing: bool,
+    index: usize,
+    /// Age in minutes of the selected past frame.
+    age: Option<u32>,
+    loaded: usize,
+    waiting: bool,
+    gaps: bool,
+}
+
+impl Playback {
+    fn new() -> Self {
+        Playback {
+            playing: false,
+            pos: None,
+            slider: 1.0,
+            due: Instant::now(),
+            used: None,
+            shown: None,
+            loaded: 0,
+            waiting: false,
+            gaps: false,
+        }
+    }
+
+    /// A past frame is selected or the loop is running.
+    fn active(&self) -> bool {
+        self.playing || self.pos.is_some()
+    }
+
+    fn keep_frames(&self) -> bool {
+        self.active() || self.used.is_some_and(|t| t.elapsed() < LOOP_KEEP)
+    }
+
+    /// Index of the selected frame; the live picture is the last one.
+    fn index(&self, times: &[u32; PAST_FRAMES]) -> usize {
+        match self.pos {
+            None => PAST_FRAMES,
+            Some(t) => times.iter().rposition(|x| *x <= t).unwrap_or(0),
+        }
+    }
+
+    fn select(&mut self, i: usize, times: &[u32; PAST_FRAMES]) {
+        self.pos = times.get(i).copied();
+        self.used = Some(Instant::now());
+    }
+
+    /// Move to the next frame if it is time. A frame that is still loading is
+    /// waited for, and skipped when it takes too long.
+    fn advance(&mut self, now: Instant, times: &[u32; PAST_FRAMES], ready: impl Fn(usize) -> bool) {
+        if !self.playing || now < self.due {
+            return;
+        }
+        let cur = self.index(times);
+        let next = (cur + 1) % FRAMES;
+        let pick = if ready(next) {
+            Some(next)
+        } else if now - self.due > FRAME_PATIENCE {
+            (2..FRAMES).map(|k| (cur + k) % FRAMES).find(|i| ready(*i))
+        } else {
+            None
+        };
+        if let Some(i) = pick {
+            self.select(i, times);
+            self.due = now
+                + if i == PAST_FRAMES {
+                    LAST_FRAME_TIME
+                } else {
+                    FRAME_TIME
+                };
+        }
+    }
+}
+
+/// Most memory a full set of frames of these tiles can take.
+fn loop_bytes(tiles: &[Key]) -> usize {
+    FRAMES * tiles.iter().map(|k| k.layer.tile_bytes()).sum::<usize>()
+}
+
+fn now_min() -> u32 {
+    (weather::util::now_unix() / 60.0) as u32
 }
 
 // ----------------------------------------------------------------- markers
@@ -430,6 +689,11 @@ pub struct MapState {
     focus_pts: Option<Vec<Vec2>>,
     pub selected_event: Option<String>,
     pub radar: bool,
+    /// Where marker conditions for US places come from.
+    pub source: Source,
+    /// 12-hour clock for radar times.
+    pub clock12: bool,
+    play: Playback,
     tiles: Tiles,
     briefs: Vec<Option<Brief>>,
     brief_key: String,
@@ -448,6 +712,9 @@ impl MapState {
             focus_pts: None,
             selected_event: None,
             radar: true,
+            source: Source::default(),
+            clock12: true,
+            play: Playback::new(),
             tiles: Tiles::new(),
             briefs: Vec::new(),
             brief_key: String::new(),
@@ -462,7 +729,72 @@ impl MapState {
         let had = !self.tiles.textures.is_empty();
         self.tiles.textures = HashMap::new();
         self.tiles.empty = HashMap::new();
+        self.play = Playback::new();
         had
+    }
+
+    /// Start or pause the radar time-lapse.
+    pub fn toggle_play(&mut self) {
+        self.play.playing = !self.play.playing;
+        self.play.used = Some(Instant::now());
+        self.play.due = Instant::now();
+    }
+
+    /// Select a radar frame by slider position (0 oldest, 1 live).
+    pub fn scrub(&mut self, v: f32) {
+        self.play.playing = false;
+        self.play.slider = v.clamp(0.0, 1.0);
+        let i = (self.play.slider * PAST_FRAMES as f32).round() as usize;
+        self.play.select(i, &timeline(now_min()));
+    }
+
+    /// Slider position of the selected frame.
+    pub fn scrub_value(&self) -> f32 {
+        let i = self.play.index(&timeline(now_min()));
+        if (self.play.slider * PAST_FRAMES as f32).round() as usize == i {
+            self.play.slider
+        } else {
+            i as f32 / PAST_FRAMES as f32
+        }
+    }
+
+    /// Changes whenever the playback controls need redrawing.
+    pub fn radar_status(&self) -> RadarStatus {
+        RadarStatus {
+            playing: self.play.playing,
+            index: self.play.index(&timeline(now_min())),
+            age: self.play.pos.map(|t| now_min().saturating_sub(t)),
+            loaded: self.play.loaded,
+            waiting: self.play.waiting,
+            gaps: self.play.gaps,
+        }
+    }
+
+    /// Time of the selected radar picture, on this computer's clock.
+    pub fn radar_label(&self) -> String {
+        let p = &self.play;
+        let when = match p.pos {
+            None => "Latest".to_string(),
+            Some(t) => {
+                let local = t as i64 + crate::app_core::local_offset_secs() / 60;
+                let (y, m, d, h, mi) = civil(local);
+                let iso = format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}");
+                weather::util::fmt_time(&iso, self.clock12)
+                    .trim()
+                    .to_string()
+            }
+        };
+        if p.playing && p.loaded < FRAMES {
+            format!("{when}, loading {}/{FRAMES}", p.loaded)
+        } else if p.waiting {
+            format!("{when}, loading")
+        } else if p.gaps {
+            format!("{when}, incomplete")
+        } else if let Some(t) = p.pos {
+            format!("{when}, {} min ago", now_min().saturating_sub(t))
+        } else {
+            when
+        }
     }
 
     fn world_px(&self) -> f32 {
@@ -539,7 +871,8 @@ impl MapState {
             .iter()
             .map(|m| format!("{:.3},{:.3};", m.place.lat, m.place.lon))
             .collect::<String>()
-            + if imperial { "F" } else { "C" };
+            + if imperial { "F" } else { "C" }
+            + self.source.key();
         let stale = self
             .brief_at
             .map(|t| t.elapsed() > Duration::from_secs(15 * 60))
@@ -550,14 +883,15 @@ impl MapState {
             }
             self.brief_key = key.clone();
             self.brief_at = Some(Instant::now());
-            let pts: Vec<(f64, f64)> = markers.iter().map(|m| (m.place.lat, m.place.lon)).collect();
+            let places: Vec<Location> = markers
+                .iter()
+                .map(|m| crate::app_core::fav_to_loc(&m.place))
+                .collect();
+            let source = self.source;
             let (tx, rx) = channel();
             let (client, ctx) = (client.clone(), ctx.clone());
             std::thread::spawn(move || {
-                let b = client
-                    .current_brief(&pts, imperial)
-                    .map(|v| v.into_iter().map(Some).collect())
-                    .unwrap_or_else(|_| vec![None; pts.len()]);
+                let b = weather::nws::briefs(source, &client, &places, imperial);
                 let _ = tx.send((key, b));
                 ctx.request_repaint();
             });
@@ -578,7 +912,6 @@ impl MapState {
     ) -> Option<Action> {
         let ctx = ui.ctx().clone();
         self.tiles.frame += 1;
-        self.tiles.start(client, &ctx);
         self.tiles.receive(&ctx);
         self.update_briefs(client, markers, imperial, &ctx);
         if !self.fitted {
@@ -639,31 +972,34 @@ impl MapState {
             _ => Color32::WHITE,
         };
         let z = self.zoom.round().clamp(0.0, MAX_ZOOM) as u8;
-        let mut wanted = Vec::new();
-        self.draw_layer(&p, rect, Layer::Base, z, 0, tint, &mut wanted);
-        let loading_base = wanted.iter().any(|k| k.layer == Layer::Base);
+        let base: Vec<Key> = self
+            .view(rect, Layer::Base, z)
+            .into_iter()
+            .map(|(x, y)| Key {
+                layer: Layer::Base,
+                z,
+                x,
+                y,
+                when: When::Base,
+            })
+            .collect();
+        self.draw_tiles(&p, rect, &base, tint);
+        let loading_base = base.iter().any(|k| !self.tiles.settled(k));
+        let mut wanted = base;
 
         // ---- radar
-        let epoch = (weather::util::now_unix() / 300.0) as u32;
+        let live = When::Live(now_min() / 5);
+        let mut keep = vec![live];
         if self.radar {
-            let rz = z.min(RADAR_MAX_Z);
-            for layer in Layer::RADAR {
-                self.draw_layer(
-                    &p,
-                    rect,
-                    layer,
-                    rz,
-                    epoch,
-                    radar_tint(layers.radar_opacity),
-                    &mut wanted,
-                );
-            }
+            keep = self.show_radar(&p, rect, z, live, layers.radar_opacity, &mut wanted);
+        } else if self.play.keep_frames() {
+            self.play = Playback::new();
         }
-        self.tiles.request(wanted);
+        self.tiles.request(wanted, client, &ctx);
         if loading_base {
             let msg = "Loading map…";
             let r = Rect::from_center_size(
-                rect.center_bottom() - Vec2::new(0.0, 40.0),
+                rect.center_bottom() - Vec2::new(0.0, 84.0),
                 Vec2::new(draw::text_width(&p, msg, 12.5, true) + 24.0, 26.0),
             );
             draw::card(&p, r, th, false);
@@ -679,7 +1015,12 @@ impl MapState {
                 th.shadow,
             );
         }
-        self.tiles.evict(epoch);
+        let bytes = if self.play.keep_frames() {
+            LOOP_BYTES + RADAR_BYTES
+        } else {
+            RADAR_BYTES
+        };
+        self.tiles.evict(|w| keep.contains(&w), bytes);
 
         // ---- natural-event tracks and outlines (under the markers)
         if layers.events {
@@ -726,6 +1067,9 @@ impl MapState {
                 }
                 if !self.native_controls {
                     self.controls(ui, rect, th, markers, events, layers);
+                    if self.radar {
+                        self.playback_bar(ui, rect, th);
+                    }
                 }
             });
         self.briefs = briefs;
@@ -761,77 +1105,189 @@ impl MapState {
         self.center += before - after;
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn draw_layer(
-        &mut self,
-        p: &egui::Painter,
-        rect: Rect,
-        layer: Layer,
-        z: u8,
-        epoch: u32,
-        tint: Color32,
-        wanted: &mut Vec<Key>,
-    ) {
+    /// Tiles of a layer that are in view at tile level `z`.
+    fn view(&self, rect: Rect, layer: Layer, z: u8) -> Vec<(u32, u32)> {
         let n = 1u32 << z;
-        let tile_px = self.world_px() / n as f32;
         let tl = self.center - rect.size() / 2.0 / self.world_px();
         let br = self.center + rect.size() / 2.0 / self.world_px();
+        if tl.x > 1.0 || tl.y > 1.0 {
+            return Vec::new();
+        }
         let x0 = (tl.x * n as f32).floor().max(0.0) as u32;
         let y0 = (tl.y * n as f32).floor().max(0.0) as u32;
         let x1 = ((br.x * n as f32).floor() as u32).min(n - 1);
         let y1 = ((br.y * n as f32).floor() as u32).min(n - 1);
-        if tl.x * n as f32 > n as f32 || tl.y * n as f32 > n as f32 {
-            return;
+        (y0..=y1)
+            .flat_map(|y| (x0..=x1).map(move |x| (x, y)))
+            .filter(|(x, y)| layer == Layer::Base || intersects(layer, z, *x, *y))
+            .collect()
+    }
+
+    /// Radar tiles in view as keys without a time (`When::Base`).
+    fn radar_view(&self, rect: Rect, z: u8) -> Vec<Key> {
+        let mut out = Vec::new();
+        for layer in Layer::RADAR {
+            let z = layer.tile_z(z);
+            out.extend(self.view(rect, layer, z).into_iter().map(|(x, y)| Key {
+                layer,
+                z,
+                x,
+                y,
+                when: When::Base,
+            }));
         }
+        out
+    }
+
+    /// Draw the selected radar frame, queue what is missing, and run the
+    /// time-lapse. Returns the frames to keep in memory.
+    fn show_radar(
+        &mut self,
+        p: &egui::Painter,
+        rect: Rect,
+        z: u8,
+        live: When,
+        opacity: u32,
+        wanted: &mut Vec<Key>,
+    ) -> Vec<When> {
+        let times = timeline(now_min());
+        // A selected frame that has aged out gives way to the oldest one left.
+        self.play.pos = self.play.pos.map(|t| t.max(times[0]));
+        let looping = self.play.keep_frames();
+        let mut z = z;
+        let mut tiles = self.radar_view(rect, z);
+        // On a large window, use coarser tiles so all frames fit in memory.
+        while looping && z > 0 && loop_bytes(&tiles) > LOOP_BYTES {
+            z -= 1;
+            tiles = self.radar_view(rect, z);
+        }
+        let frame = |i: usize| times.get(i).map_or(live, |t| When::At(*t));
+        let keys = |w: When| tiles.iter().map(move |k| Key { when: w, ..*k });
+
+        let store = &self.tiles;
+        let ready = |w: When| keys(w).all(|k| store.settled(&k));
+        self.play
+            .advance(Instant::now(), &times, |i| ready(frame(i)));
+        let cur = self.play.index(&times);
+        let target = frame(cur);
+        let complete = ready(target);
+        let draw = match self.play.shown {
+            Some(s) if !complete && s != target && ready(s) => s,
+            _ => target,
+        };
+        if complete {
+            self.play.shown = Some(target);
+        }
+        self.play.waiting = !complete;
+        self.play.gaps = keys(draw).any(|k| store.failed(&k));
+        self.play.loaded = if self.play.active() {
+            (0..FRAMES).filter(|i| ready(frame(*i))).count()
+        } else {
+            0
+        };
+
+        let shown: Vec<Key> = keys(draw).collect();
+        self.draw_tiles(p, rect, &shown, radar_tint(opacity));
+
+        // The queue takes the last entry first: the selected frame, then the
+        // ones that follow it in the loop.
+        if self.play.active() {
+            for i in (1..FRAMES).rev().map(|k| (cur + k) % FRAMES) {
+                wanted.extend(keys(frame(i)));
+            }
+        }
+        wanted.extend(keys(target));
+
+        let mut keep = vec![live, draw];
+        if looping {
+            keep.extend((0..PAST_FRAMES).map(frame));
+            for i in 0..FRAMES {
+                self.tiles.touch(keys(frame(i)));
+            }
+        }
+        if self.play.playing {
+            let wait = self.play.due.saturating_duration_since(Instant::now());
+            // Overdue means a frame is loading; look again shortly.
+            p.ctx()
+                .request_repaint_after(if wait.is_zero() { FRAME_TIME } else { wait });
+        } else if looping && !self.play.active() {
+            p.ctx().request_repaint_after(LOOP_KEEP);
+        }
+        if self.play.gaps {
+            // Come back to fetch the missing tiles again.
+            p.ctx().request_repaint_after(RADAR_RETRY);
+        }
+        keep
+    }
+
+    /// Draw tiles; one that is still loading shows part of a coarser tile.
+    fn draw_tiles(&mut self, p: &egui::Painter, rect: Rect, keys: &[Key], tint: Color32) {
         let uv_full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                if layer != Layer::Base && !intersects(layer, z, x, y) {
-                    continue;
-                }
-                let w = Vec2::new(x as f32 / n as f32, y as f32 / n as f32);
-                let r = Rect::from_min_size(self.to_screen(rect, w), Vec2::splat(tile_px));
-                let key = Key {
-                    layer,
-                    z,
-                    x,
-                    y,
-                    epoch,
+        for &key in keys {
+            let Key { z, x, y, .. } = key;
+            let n = (1u32 << z) as f32;
+            let w = Vec2::new(x as f32 / n, y as f32 / n);
+            let r = Rect::from_min_size(self.to_screen(rect, w), Vec2::splat(self.world_px() / n));
+            if let Some(id) = self.tiles.get(key) {
+                p.image(id, r, uv_full, tint);
+                continue;
+            }
+            for up in 1..=z.min(4) {
+                let (px, py) = (x >> up, y >> up);
+                let parent = Key {
+                    z: z - up,
+                    x: px,
+                    y: py,
+                    ..key
                 };
-                if let Some(id) = self.tiles.get(key) {
-                    p.image(id, r, uv_full, tint);
-                    continue;
-                }
-                if !self.tiles.is_empty(&key) {
-                    wanted.push(key);
-                }
-                // Show a scaled-up parent tile while this one loads.
-                for up in 1..=4u8 {
-                    if up > z {
-                        break;
-                    }
-                    let (pz, px, py) = (z - up, x >> up, y >> up);
-                    let pk = Key {
-                        layer,
-                        z: pz,
-                        x: px,
-                        y: py,
-                        epoch,
-                    };
-                    if let Some(id) = self.tiles.get(pk) {
-                        let f = 1.0 / (1u32 << up) as f32;
-                        let (ox, oy) = ((x - (px << up)) as f32 * f, (y - (py << up)) as f32 * f);
-                        p.image(
-                            id,
-                            r,
-                            Rect::from_min_size(Pos2::new(ox, oy), Vec2::splat(f)),
-                            tint,
-                        );
-                        break;
-                    }
+                if let Some(id) = self.tiles.get(parent) {
+                    let f = 1.0 / (1u32 << up) as f32;
+                    let (ox, oy) = ((x - (px << up)) as f32 * f, (y - (py << up)) as f32 * f);
+                    let uv = Rect::from_min_size(Pos2::new(ox, oy), Vec2::splat(f));
+                    p.image(id, r, uv, tint);
+                    break;
                 }
             }
         }
+    }
+
+    /// Painted time-lapse controls along the bottom of the map.
+    fn playback_bar(&mut self, ui: &mut Ui, rect: Rect, th: &Theme) {
+        let p = ui.painter().with_clip_rect(rect);
+        let w = (rect.width() - 20.0).min(520.0);
+        let bar = Rect::from_min_size(
+            Pos2::new(rect.center().x - w / 2.0, rect.bottom() - 62.0),
+            Vec2::new(w, 36.0),
+        );
+        draw::card(&p, bar, th, false);
+        // Clicks between the controls must not reach the map.
+        ui.interact(bar, Id::new("map-play-bar"), Sense::click_and_drag());
+        let play = Rect::from_min_size(bar.min + Vec2::new(6.0, 6.0), Vec2::new(62.0, 24.0));
+        let label = if self.play.playing { "Pause" } else { "Play" };
+        if draw::button(ui, play, Id::new("map-play"), label, th, Btn::Normal).clicked() {
+            self.toggle_play();
+        }
+        let tw = 158.0;
+        let sr = Rect::from_min_max(
+            Pos2::new(play.right() + 8.0, bar.top() + 7.0),
+            Pos2::new(bar.right() - tw - 6.0, bar.bottom() - 7.0),
+        );
+        let mut v = self.scrub_value();
+        if draw::slider(ui, sr, Id::new("map-scrub"), &mut v, th) {
+            self.scrub(v);
+        }
+        let lr = Rect::from_min_max(Pos2::new(bar.right() - tw, bar.top()), bar.max);
+        text(
+            &p,
+            lr.left_center(),
+            Align2::LEFT_CENTER,
+            &draw::fit(&p, &self.radar_label(), 12.0, false, tw - 8.0),
+            12.0,
+            ink(th),
+            false,
+            th.shadow,
+        );
+        crate::glossary::zone(lr, "radar_time");
     }
 
     fn controls(
@@ -1351,6 +1807,89 @@ mod tests {
         let old = over(rain, Color32::from_white_alpha(128), map);
         assert!(old[1] > 240.0, "{old:?}");
         assert_eq!(radar_tint(100), Color32::WHITE);
+    }
+
+    fn key(layer: Layer, when: When) -> Key {
+        Key {
+            layer,
+            z: 5,
+            x: 16,
+            y: 10,
+            when,
+        }
+    }
+
+    /// 2026-12-23 14:20 UTC in minutes since 1970.
+    const T: u32 = (20810 * 24 + 14) * 60 + 20;
+
+    #[test]
+    fn radar_frames_have_the_times_each_service_expects() {
+        let past = |l| url(key(l, When::At(T)));
+        assert!(
+            past(Layer::Nexrad).contains("/ridge::USCOMP-N0Q-202612231420/5/16/10.png"),
+            "{}",
+            past(Layer::Nexrad)
+        );
+        // Canada has pictures at :00, :06, :12, :18, ...
+        assert!(past(Layer::Eccc).ends_with("&TIME=2026-12-23T14:18:00Z"));
+        assert!(past(Layer::Dwd).ends_with("&TIME=2026-12-23T14:20:00Z"));
+        for l in Layer::RADAR {
+            assert!(!url(key(l, When::Live(1))).contains("TIME="));
+        }
+        assert!(url(key(Layer::Nexrad, When::Live(7))).ends_with(".png?7"));
+    }
+
+    #[test]
+    fn timeline_covers_two_hours_of_published_frames() {
+        for now in T..T + 30 {
+            let t = timeline(now);
+            assert!(t.windows(2).all(|w| w[1] - w[0] == FRAME_STEP));
+            assert!(t.iter().all(|m| m % FRAME_STEP == 0));
+            assert!((PUBLISH_DELAY..PUBLISH_DELAY + FRAME_STEP).contains(&(now - t[11])));
+            assert!(now - t[0] < 180);
+        }
+    }
+
+    #[test]
+    fn playback_waits_for_frames_then_skips_slow_ones() {
+        let times = timeline(T);
+        let mut p = Playback::new();
+        let t0 = p.due;
+        // Paused: nothing moves.
+        p.advance(t0 + FRAME_TIME, &times, |_| true);
+        assert_eq!(p.index(&times), PAST_FRAMES);
+        p.playing = true;
+        // From the live picture the loop starts at the oldest frame.
+        p.advance(t0, &times, |_| true);
+        assert_eq!(p.index(&times), 0);
+        assert_eq!(p.due, t0 + FRAME_TIME);
+        p.advance(t0, &times, |_| true);
+        assert_eq!(p.index(&times), 0, "not due yet");
+        // Frame 1 is loading: wait, then go on to the next one that is ready.
+        let t1 = p.due;
+        p.advance(t1, &times, |i| i != 1);
+        assert_eq!(p.index(&times), 0);
+        p.advance(t1 + FRAME_PATIENCE * 2, &times, |i| i > 3);
+        assert_eq!(p.index(&times), 4);
+        // The newest picture is held longer.
+        p.select(PAST_FRAMES - 1, &times);
+        let t2 = p.due;
+        p.advance(t2, &times, |_| true);
+        assert_eq!((p.pos, p.due), (None, t2 + LAST_FRAME_TIME));
+    }
+
+    #[test]
+    fn scrubbing_pauses_and_keeps_the_slider_where_it_is() {
+        let mut m = MapState::new();
+        m.toggle_play();
+        assert!(m.radar_status().playing);
+        m.scrub(0.26);
+        assert!(!m.radar_status().playing);
+        assert_eq!(m.radar_status().index, 3);
+        assert_eq!(m.scrub_value(), 0.26);
+        m.scrub(1.0);
+        assert_eq!(m.radar_status().age, None);
+        assert_eq!(m.radar_label(), "Latest");
     }
 
     #[test]

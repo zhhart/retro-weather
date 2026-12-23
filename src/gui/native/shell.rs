@@ -19,7 +19,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::time::Instant;
-use weather::api::at;
+use weather::api::{at, Source};
 use weather::eonet::{self, CATEGORIES};
 use weather::util;
 
@@ -61,7 +61,7 @@ impl Page {
         match self {
             Page::Overview => "Overview",
             Page::Hourly => "Hourly",
-            Page::Daily => "16-Day",
+            Page::Daily => "Daily",
             Page::Air => "Air Quality",
             Page::Alerts => "Alerts",
             Page::Map => "Map",
@@ -194,6 +194,7 @@ pub struct Shell {
     pub map: map::MapState,
     scene: Surface,
     map_surface: Surface,
+    map_hidden_since: Option<Instant>,
     chart: Surface,
     icons: IconCache,
     hourly_sel: Option<usize>,
@@ -256,6 +257,7 @@ impl Shell {
             map,
             scene: Surface::new(),
             map_surface: Surface::new(),
+            map_hidden_since: None,
             chart: Surface::new(),
             icons: IconCache::default(),
             hourly_sel: None,
@@ -441,6 +443,22 @@ impl Shell {
         if up.update_changed && (self.page == Page::Settings || self.mac) {
             fx.push(Effect::Rebuild);
         }
+        // Free map tiles and radar frames once the map has been hidden for a
+        // minute. The empty frame lets the surface drop its copies.
+        if self.page == Page::Map {
+            self.map_hidden_since = None;
+        } else if self
+            .map_hidden_since
+            .get_or_insert_with(Instant::now)
+            .elapsed()
+            > std::time::Duration::from_secs(60)
+            && self.map.release()
+        {
+            self.map_surface
+                .render(Vec2::splat(1.0), self.scale, None, |_, _| {});
+            self.map_surface.invalidate();
+            crate::mem::trim();
+        }
         // Clocks and "updated N min ago" text.
         let minute = (util::now_unix() / 60.0) as i64;
         if minute != self.last_minute {
@@ -545,6 +563,7 @@ impl Shell {
                 } else {
                     Vec::new()
                 };
+                let clock12 = self.core.clock12();
                 let mut layers = map::Layers {
                     events: settings.map_events,
                     radar_opacity: settings.radar_opacity,
@@ -552,10 +571,17 @@ impl Shell {
                 let before = layers;
                 let mut action = None;
                 let map = &mut self.map;
+                map.source = settings.us_source;
+                map.clock12 = clock12;
+                let status = map.radar_status();
                 let img = self.map_surface.render(size, scale, None, |ui, r| {
                     action = map.show(ui, r, &th, &client, &markers, &evs, &mut layers, imperial);
                 });
                 drop(evs);
+                if self.map.radar_status() != status {
+                    // The time-lapse moved on; update the native controls.
+                    fx.push(Effect::Rebuild);
+                }
                 if layers != before {
                     self.core.settings.map_events = layers.events;
                     self.core.settings.radar_opacity = layers.radar_opacity;
@@ -724,9 +750,10 @@ impl Shell {
         let is_day = c.is_day.unwrap_or(1.0) > 0.5;
         let place = d.loc.name.clone();
         let updated = format!(
-            "Local time {}  ·  Updated {}",
+            "Local time {}  ·  Updated {}  ·  {}",
             views::local_clock(d, clock12, false),
-            age((util::now_unix() - d.fetched_unix).max(0.0))
+            age((util::now_unix() - d.fetched_unix).max(0.0)),
+            d.f.credit()
         );
         let temp = format!(
             "{}{}",
@@ -951,7 +978,7 @@ impl Shell {
                         vec![
                             text("Next 7 days", TextStyle::Heading),
                             spacer(),
-                            link("ov-daily", "16-day forecast"),
+                            link("ov-daily", "Daily forecast"),
                         ],
                     ),
                     grid(5, Vec2::new(14.0, 6.0), GridMode::Fill(2), day_cells),
@@ -1400,7 +1427,24 @@ impl Shell {
             );
         }
         controls.push(check("map-events", "Natural events", s.map_events).tip(self.tip("eonet")));
-        vec![row(8.0, controls), canvas(CanvasId::Map).fill().fill_h()]
+        let mut out = vec![row(8.0, controls)];
+        if self.map.radar {
+            let playing = self.map.radar_status().playing;
+            out.push(row(
+                8.0,
+                vec![
+                    button("map-play", if playing { "Pause" } else { "Play" }).width(76.0),
+                    slider("map-scrub", self.map.scrub_value())
+                        .fill()
+                        .tip(self.tip("radar_time")),
+                    text(self.map.radar_label(), TextStyle::Body)
+                        .width(180.0)
+                        .tip(self.tip("radar_time")),
+                ],
+            ));
+        }
+        out.push(canvas(CanvasId::Map).fill().fill_h());
+        out
     }
 
     fn near_events(&self) -> Vec<String> {
@@ -1713,6 +1757,16 @@ impl Shell {
                 None,
             ),
             self.setting_row(
+                "US forecasts from",
+                choice(
+                    "set-us-source",
+                    &[Source::OpenMeteo, Source::Nws].map(Source::name),
+                    (s.us_source == Source::Nws) as usize,
+                )
+                .tip(self.tip("us_source")),
+                None,
+            ),
+            self.setting_row(
                 "Refresh forecast",
                 choice("set-refresh", &REFRESH.map(|r| r.1), refresh),
                 None,
@@ -1953,7 +2007,7 @@ impl Shell {
         let about = vec![
             text(format!("Weather {}", env!("CARGO_PKG_VERSION")), TextStyle::Strong),
             para(
-                "Forecasts and air quality: Open-Meteo. Alerts: US National Weather Service. Natural events: NASA EONET. Map: OpenStreetMap contributors. Radar: NOAA NWS via Iowa Environmental Mesonet, Environment and Climate Change Canada, Deutscher Wetterdienst.",
+                "Forecasts and air quality: Open-Meteo. US alerts, and US forecasts if chosen in Settings: National Weather Service. Natural events: NASA EONET. Map: OpenStreetMap contributors. Radar: NOAA NWS via Iowa Environmental Mesonet, Environment and Climate Change Canada, Deutscher Wetterdienst.",
                 TextStyle::Secondary,
             ),
         ];
@@ -2080,6 +2134,16 @@ impl Shell {
             "map-radar" => {
                 self.map.radar = on(&ev);
                 self.map_surface.invalidate();
+            }
+            "map-play" => {
+                self.map.toggle_play();
+                self.map_surface.invalidate();
+            }
+            "map-scrub" => {
+                if let Ev::Value(v) = ev {
+                    self.map.scrub(v);
+                    self.map_surface.invalidate();
+                }
             }
             "map-opacity" => {
                 if let Ev::Value(v) = ev {
@@ -2232,6 +2296,22 @@ impl Shell {
                     self.save();
                     if before != self.core.settings.units && self.core.data.is_some() {
                         self.core.refresh();
+                    }
+                }
+            }
+            "set-us-source" => {
+                if let Some(i) = sel(&ev) {
+                    let pick = if i == 1 {
+                        Source::Nws
+                    } else {
+                        Source::OpenMeteo
+                    };
+                    if pick != self.core.settings.us_source {
+                        self.core.settings.us_source = pick;
+                        self.save();
+                        if self.core.data.is_some() {
+                            self.core.refresh();
+                        }
                     }
                 }
             }

@@ -1386,7 +1386,8 @@ fn build(app: &adw::Application, initial: Option<String>) -> Rc<RefCell<Gui>> {
     let weak: Weak<RefCell<Gui>> = Rc::downgrade(&gui);
     *ctl.kick.borrow_mut() = Some(Box::new(move || {
         let w = weak.clone();
-        glib::idle_add_local_once(move || {
+        // Not at idle priority: a busy map must not keep clicks waiting.
+        glib::idle_add_local_full(glib::Priority::DEFAULT, move || {
             if let Some(g) = w.upgrade() {
                 if let Ok(mut g) = g.try_borrow_mut() {
                     g.process();
@@ -1400,6 +1401,7 @@ fn build(app: &adw::Application, initial: Option<String>) -> Rc<RefCell<Gui>> {
                     });
                 }
             }
+            glib::ControlFlow::Break
         });
     }));
 
