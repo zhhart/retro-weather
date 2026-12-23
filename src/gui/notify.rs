@@ -23,6 +23,8 @@ pub struct Note {
     /// Clicking opens the Natural Events tab (with this event selected
     /// unless empty).
     pub event: Option<String>,
+    /// Clicking opens the update settings.
+    pub update: bool,
 }
 
 // ------------------------------------------------------------------- rules
@@ -72,6 +74,7 @@ impl Watcher {
                     severe,
                     is_alert: true,
                     event: None,
+                    update: false,
                 });
             }
         }
@@ -110,6 +113,7 @@ impl Watcher {
                             severe: false,
                             is_alert: false,
                             event: None,
+                            update: false,
                         });
                         self.last_rain.insert(loc.clone(), Instant::now());
                         break;
@@ -142,6 +146,7 @@ impl Watcher {
                     severe: false,
                     is_alert: false,
                     event: None,
+                    update: false,
                 });
                 self.freeze_day.insert(loc.clone(), today.clone());
             }
@@ -163,6 +168,7 @@ impl Watcher {
                         severe: false,
                         is_alert: false,
                         event: None,
+                        update: false,
                     });
                     self.uv_day.insert(loc.clone(), today.clone());
                 }
@@ -559,6 +565,7 @@ pub struct Toasts {
 
 pub enum ToastClick {
     OpenAlerts,
+    OpenUpdates,
     OpenEvent(String),
 }
 
@@ -643,7 +650,9 @@ impl Toasts {
                         dismiss.push(t.id);
                     } else if resp.clicked() {
                         dismiss.push(t.id);
-                        if t.note.is_alert {
+                        if t.note.update {
+                            action = Some(ToastClick::OpenUpdates);
+                        } else if t.note.is_alert {
                             action = Some(ToastClick::OpenAlerts);
                         } else if let Some(id) = &t.note.event {
                             action = Some(ToastClick::OpenEvent(id.clone()));

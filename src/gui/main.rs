@@ -20,6 +20,7 @@ mod notify;
 mod scene;
 mod settings;
 mod theme;
+mod updates;
 mod views;
 
 use draw::{text, Btn, Caption, Icon};
@@ -2421,6 +2422,7 @@ impl eframe::App for App {
         // Settings dialog
         if self.dialog.open {
             let cur = self.core.current_fav();
+            self.dialog.updates = Some(self.core.updater.view(self.dialog.draft.updates));
             let actions = self.dialog.show(ctx, &th, &self.themes, cur.as_ref());
             for a in actions {
                 self.handle_dialog(ctx, a, now);
@@ -2436,6 +2438,11 @@ impl eframe::App for App {
             self.dialog.open || th.mac.is_some_and(|m| m != Mac::Platinum),
             self.dialog.open,
         ) {
+            Some(notify::ToastClick::OpenUpdates) => {
+                let cfg = self.core.cfg.clone();
+                self.dialog
+                    .open_with(&self.core.settings, self.theme, &cfg, 5);
+            }
             Some(notify::ToastClick::OpenAlerts) => {
                 self.tab = Tab::Alerts;
                 self.dialog.open = false;
@@ -2465,8 +2472,19 @@ impl eframe::App for App {
 }
 
 impl App {
-    fn handle_dialog(&mut self, _ctx: &egui::Context, a: Action, now: f64) {
+    fn handle_dialog(&mut self, ctx: &egui::Context, a: Action, now: f64) {
         match a {
+            Action::CheckUpdates => {
+                let auto = self.dialog.draft.updates == updates::UpdateMode::Auto;
+                self.core.updater.check_now(auto);
+            }
+            Action::InstallUpdate => self.core.updater.install_now(),
+            Action::RestartForUpdate => {
+                if let Some(p) = self.core.updater.restart_path() {
+                    app_core::restart(&p);
+                }
+            }
+            Action::OpenUrl(u) => ctx.open_url(egui::OpenUrl::new_tab(u)),
             Action::Ok | Action::Apply => {
                 let units_changed = self.dialog.draft.units != self.core.settings.units;
                 self.core.settings = self.dialog.draft.clone();
@@ -2495,6 +2513,7 @@ impl App {
                     severe: false,
                     is_alert: false,
                     event: None,
+                    update: false,
                 };
                 if s.delivery == settings::Delivery::Off {
                     self.core.say("Notifications are turned off".into());
@@ -2549,6 +2568,7 @@ impl App {
 
 fn main() -> eframe::Result {
     mem::tune();
+    weather::update::init();
     let mut initial = None;
     let mut theme = None;
     let mut mac = cfg!(target_os = "macos");

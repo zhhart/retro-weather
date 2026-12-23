@@ -3,6 +3,7 @@
 use crate::draw::{self, text, Btn, Caption, Icon};
 use crate::notify::{self, SoundKind};
 use crate::theme::{hex, mix, rgba, Scene, Style, Theme};
+use crate::updates::{self, UpdateMode};
 use eframe::egui::{
     self, Align2, Color32, Id, Key, Order, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder,
     Vec2,
@@ -124,6 +125,8 @@ pub struct Settings {
     pub appearance: Appearance,
     /// System theme: animated holiday scene (shown only in season).
     pub holiday_scene: Option<Scene>,
+    /// New releases from GitHub.
+    pub updates: UpdateMode,
 }
 
 impl Settings {
@@ -165,6 +168,7 @@ impl Default for Settings {
             radar_opacity: 84,
             appearance: Appearance::Auto,
             holiday_scene: None,
+            updates: UpdateMode::Auto,
         }
     }
 }
@@ -219,6 +223,7 @@ impl Settings {
             holiday_scene: get("holiday_scene")
                 .and_then(|v| SCENES.iter().find(|s| s.1 == v))
                 .and_then(|s| s.0),
+            updates: get("updates").map(UpdateMode::parse).unwrap_or(d.updates),
         }
     }
 
@@ -270,6 +275,7 @@ impl Settings {
                 .unwrap_or("off")
                 .to_string(),
         );
+        put("updates", self.updates.id().to_string());
     }
 
     pub fn event_shown(&self, category: &str) -> bool {
@@ -295,6 +301,10 @@ pub enum Action {
     Browse(SoundKind),
     AddCurrentFavorite,
     SetCurrentHome,
+    CheckUpdates,
+    InstallUpdate,
+    RestartForUpdate,
+    OpenUrl(String),
 }
 
 pub struct Dialog {
@@ -306,6 +316,8 @@ pub struct Dialog {
     pub home: Option<Favorite>,
     /// Mac window chrome and "Preferences" wording.
     pub mac_platform: bool,
+    /// Update status, refreshed by the app before each `show`.
+    pub updates: Option<updates::View>,
 }
 
 impl Dialog {
@@ -318,6 +330,7 @@ impl Dialog {
             favorites: Vec::new(),
             home: None,
             mac_platform,
+            updates: None,
         }
     }
 
@@ -378,6 +391,7 @@ impl Dialog {
                     "Notifications",
                     "Sounds",
                     "Natural Events",
+                    "Updates",
                 ];
                 let tab_y = client.top() + 10.0;
                 let page = Rect::from_min_max(
@@ -431,7 +445,8 @@ impl Dialog {
                     1 => self.locations(ui, inner, th, current, &mut actions),
                     2 => self.notifications(ui, inner, th, &mut actions),
                     3 => self.sounds(ui, inner, th, &mut actions),
-                    _ => self.natural_events(ui, inner, th),
+                    4 => self.natural_events(ui, inner, th),
+                    _ => self.updates(ui, inner, th, &mut actions),
                 }
 
                 // Bottom buttons
@@ -1022,6 +1037,83 @@ impl Dialog {
         {
             actions.push(Action::TestNotification);
         }
+    }
+
+    fn updates(&mut self, ui: &mut Ui, r: Rect, th: &Theme, actions: &mut Vec<Action>) {
+        let p = ui.painter().clone();
+        let tc = fg(th);
+        let g = group(
+            &p,
+            Rect::from_min_size(r.min, Vec2::new(r.width(), 92.0)),
+            "When a new version is released",
+            th,
+        );
+        for (i, (m, label)) in [
+            (UpdateMode::Auto, "Download and install it automatically"),
+            (
+                UpdateMode::Notify,
+                "Tell me, and I will install it from here",
+            ),
+            (UpdateMode::Off, "Don't check for updates"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if draw::radio(
+                ui,
+                g.min + Vec2::new(0.0, i as f32 * 21.0),
+                Id::new(("upd-mode", i)),
+                label,
+                self.draft.updates == m,
+                th,
+            ) {
+                self.draft.updates = m;
+            }
+        }
+        let g2 = group(
+            &p,
+            Rect::from_min_size(r.min + Vec2::new(0.0, 104.0), Vec2::new(r.width(), 120.0)),
+            "Status",
+            th,
+        );
+        let font = egui::FontId::proportional(12.5);
+        if let Some(v) = &self.updates {
+            let gal = p.layout(v.status.clone(), font.clone(), tc, g2.width());
+            p.galley(g2.min, gal, tc);
+            let mut buttons: Vec<(&str, Action)> = Vec::new();
+            if v.can_check {
+                buttons.push(("Check now", Action::CheckUpdates));
+            }
+            if v.can_install {
+                buttons.push(("Install now", Action::InstallUpdate));
+            }
+            if v.can_restart {
+                buttons.push(("Restart now", Action::RestartForUpdate));
+            }
+            if let Some(u) = &v.notes {
+                buttons.push(("Release notes", Action::OpenUrl(u.clone())));
+            }
+            let mut x = g2.left();
+            let by = g2.bottom() - 26.0;
+            for (label, a) in buttons {
+                let w = draw::text_width(&p, label, 12.5, false) + 30.0;
+                let br = Rect::from_min_size(Pos2::new(x, by), Vec2::new(w, 25.0));
+                if draw::button(ui, br, Id::new(("upd-btn", label)), label, th, Btn::Normal)
+                    .clicked()
+                {
+                    actions.push(a);
+                }
+                x += w + 8.0;
+            }
+        }
+        let note = format!(
+            "Updates come from the project's releases on GitHub (github.com/{}). Each download \
+             is checked against the SHA-256 checksum GitHub publishes for it before anything \
+             is replaced. A new version takes effect the next time Weather starts.",
+            weather::update::REPO
+        );
+        let gal = p.layout(note, font, mix(tc, th.face, 0.35), r.width());
+        p.galley(Pos2::new(r.left(), g2.bottom() + 22.0), gal, tc);
     }
 
     fn natural_events(&mut self, ui: &mut Ui, r: Rect, th: &Theme) {

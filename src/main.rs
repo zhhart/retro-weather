@@ -51,6 +51,10 @@ OPTIONS:
     -h, --help             Show this help
     -V, --version          Show version
 
+UPDATES:
+    weather update         Download and install the newest release from GitHub
+    weather update --check Only report whether a newer release is available
+
 DATA SOURCES (free, open, no API key):
     Forecasts    Open-Meteo (open-meteo.com), best-match blend of national
                  weather service models: NOAA GFS/HRRR, ECMWF, DWD ICON,
@@ -443,7 +447,58 @@ fn events(
     Ok(())
 }
 
+fn update(args: &[String]) -> Result<(), String> {
+    use weather::update::{self, Check};
+    let check_only = args.iter().any(|a| a == "--check");
+    if let Some(bad) = args.iter().find(|a| *a != "--check") {
+        return Err(format!("unknown option '{bad}' for update (see --help)"));
+    }
+    update::cleanup();
+    let cur = update::current();
+    eprintln!("Checking for updates (this is Weather {cur})...");
+    match update::check()? {
+        Check::UpToDate(v) => println!("Weather is up to date ({}).", v.max(cur)),
+        Check::NotReady(v) => println!(
+            "Weather {v} has been released, but its download for this system is not ready yet. \
+             Try again in a few minutes."
+        ),
+        Check::Available(r) if check_only => {
+            println!("Weather {} is available: {}", r.version, r.page);
+            println!("Run `weather update` to install it.");
+        }
+        Check::Available(r) => {
+            if let Some(why) = update::unsupported_reason() {
+                return Err(format!("{why} Download it from {}", r.page));
+            }
+            let tty = std::io::stderr().is_terminal();
+            let mut last = u64::MAX;
+            let inst = update::install(&r, &mut |done, total| {
+                let pct = (done * 100).checked_div(total).unwrap_or(0);
+                if tty && pct != last {
+                    last = pct;
+                    eprint!("\rDownloading Weather {} ... {pct}%", r.version);
+                }
+            });
+            if tty {
+                eprintln!();
+            }
+            let inst = inst?;
+            println!(
+                "Installed Weather {} ({}).",
+                inst.version,
+                inst.relaunch.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
+    weather::update::init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "update") {
+        return update(&args[1..]);
+    }
     let Some(o) = parse_args()? else {
         return Ok(());
     };

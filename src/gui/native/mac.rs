@@ -1974,6 +1974,7 @@ impl Gui {
                                 severe: false,
                                 is_alert: false,
                                 event: None,
+                                update: false,
                             });
                         }
                     }
@@ -1990,6 +1991,7 @@ impl Gui {
                     }
                 }
                 Effect::Relaunch => app_core::relaunch(),
+                Effect::Restart(path) => app_core::restart(&path),
                 Effect::SettingsWindow => self.open_settings(),
                 Effect::FocusSearch => self.focus_search(),
             }
@@ -2010,7 +2012,9 @@ impl Gui {
                 "@toast-close" => self.hide_toast(),
                 "@toast-show" => {
                     if let Some(n) = self.toast.note.clone() {
-                        self.shell.open_note(&n);
+                        if self.shell.open_note(&n) {
+                            self.open_settings();
+                        }
                         self.hide_toast();
                         self.dirty = true;
                         self.chrome();

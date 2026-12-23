@@ -124,6 +124,15 @@ fn url(k: Key) -> String {
 
 /// Decode a PNG to RGBA. Returns None for images that are fully transparent
 /// (common for radar tiles with no precipitation), so no texture is kept.
+/// Tint that draws the radar at `opacity` percent. Textures are
+/// premultiplied, so every channel is scaled by the same factor; a tint with
+/// gamma-encoded colour but linear alpha (`Color32::from_white_alpha`) adds
+/// more colour than it removes background and washes the radar out to white.
+fn radar_tint(opacity: u32) -> Color32 {
+    let a = (opacity.clamp(10, 100) as f32 * 2.55).round() as u8;
+    Color32::from_rgba_premultiplied(a, a, a, a)
+}
+
 fn decode_png(bytes: &[u8], layer: Layer) -> Result<Option<ColorImage>, String> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -645,9 +654,7 @@ impl MapState {
                     layer,
                     rz,
                     epoch,
-                    Color32::from_white_alpha(
-                        (layers.radar_opacity.clamp(10, 100) as f32 * 2.55) as u8,
-                    ),
+                    radar_tint(layers.radar_opacity),
                     &mut wanted,
                 );
             }
@@ -1318,6 +1325,33 @@ fn marker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Premultiplied "source over" of a radar texel through the tint, as
+    /// both egui's painter and the native rasterizer do it.
+    fn over(texel: Color32, tint: Color32, dst: [f32; 3]) -> [f32; 3] {
+        let k = |c: u8, t: u8| c as f32 * t as f32 / 255.0;
+        let a = k(texel.a(), tint.a()) / 255.0;
+        [
+            k(texel.r(), tint.r()) + dst[0] * (1.0 - a),
+            k(texel.g(), tint.g()) + dst[1] * (1.0 - a),
+            k(texel.b(), tint.b()) + dst[2] * (1.0 - a),
+        ]
+    }
+
+    #[test]
+    fn radar_opacity_mixes_with_the_map() {
+        // Bright green rain over a grey map at 50%: an even mix, not washed out.
+        let rain = Color32::from_rgb(0, 220, 0);
+        let map = [200.0, 200.0, 200.0];
+        let out = over(rain, radar_tint(50), map);
+        for (o, want) in out.iter().zip([100.0, 210.0, 100.0]) {
+            assert!((o - want).abs() < 2.0, "{out:?}");
+        }
+        // The old tint over-brightened the radar.
+        let old = over(rain, Color32::from_white_alpha(128), map);
+        assert!(old[1] > 240.0, "{old:?}");
+        assert_eq!(radar_tint(100), Color32::WHITE);
+    }
 
     #[test]
     fn mercator_round_trip() {

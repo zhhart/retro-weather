@@ -9,6 +9,7 @@ use crate::events;
 use crate::map;
 use crate::notify::{self, Note};
 use crate::settings::{self, Settings};
+use crate::updates::Updater;
 use crate::views::Data;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -32,13 +33,19 @@ pub struct Update {
     pub data_changed: bool,
     pub events_changed: bool,
     pub error_changed: bool,
+    /// Update check / download state changed.
+    pub update_changed: bool,
     pub notes: Vec<Note>,
 }
 
 impl Update {
     #[allow(dead_code)]
     pub fn any(&self) -> bool {
-        self.data_changed || self.events_changed || self.error_changed || !self.notes.is_empty()
+        self.data_changed
+            || self.events_changed
+            || self.error_changed
+            || self.update_changed
+            || !self.notes.is_empty()
     }
 }
 
@@ -56,6 +63,8 @@ pub struct Core {
     pub last_fetch: Option<Instant>,
     pub error: Option<(String, Instant)>,
     pub notice: Option<(String, Instant)>,
+    /// New releases from GitHub.
+    pub updater: Updater,
     wake: Wake,
 }
 
@@ -110,6 +119,7 @@ impl Core {
             last_fetch: None,
             error: None,
             notice: None,
+            updater: Updater::new(wake.clone()),
             wake,
         }
     }
@@ -380,6 +390,10 @@ impl Core {
         if !fresh.is_empty() && self.settings.events_notify {
             up.notes.extend(self.event_notes(&fresh));
         }
+        // Updates
+        let (changed, note) = self.updater.tick(self.settings.updates);
+        up.update_changed = changed;
+        up.notes.extend(note);
         up
     }
 
@@ -417,6 +431,7 @@ impl Core {
                     severe: false,
                     is_alert: false,
                     event: Some(e.id.clone()),
+                    update: false,
                 });
             }
         }
@@ -429,6 +444,7 @@ impl Core {
                 severe: false,
                 is_alert: false,
                 event: Some(String::new()),
+                update: false,
             });
         }
         notes
@@ -440,7 +456,9 @@ impl Core {
 /// Start a fresh copy of `weather-gui` (after switching between the native
 /// and retro looks) and exit this process.
 pub fn relaunch() -> ! {
-    let exe = std::env::current_exe().unwrap_or_else(|_| "weather-gui".into());
+    // The path this program started from: after an update the running file
+    // may have been moved aside.
+    let exe = weather::update::program_path().unwrap_or_else(|| "weather-gui".into());
     let name = if cfg!(windows) {
         "weather-gui.exe"
     } else {
@@ -450,6 +468,14 @@ pub fn relaunch() -> ! {
     let path = if sibling.exists() { sibling } else { exe };
     if let Err(e) = std::process::Command::new(&path).spawn() {
         eprintln!("weather-gui: could not restart {}: {e}", path.display());
+    }
+    std::process::exit(0)
+}
+
+/// Start the newly installed version (after an update) and exit.
+pub fn restart(path: &std::path::Path) -> ! {
+    if let Err(e) = weather::update::launch(path) {
+        eprintln!("weather-gui: could not start {}: {e}", path.display());
     }
     std::process::exit(0)
 }

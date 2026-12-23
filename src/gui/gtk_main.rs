@@ -32,11 +32,14 @@ mod scene;
 mod settings;
 #[path = "theme.rs"]
 mod theme;
+#[path = "updates.rs"]
+mod updates;
 #[path = "views.rs"]
 mod views;
 
 fn main() {
     mem::tune();
+    weather::update::init();
     let mut initial: Option<String> = None;
     for a in std::env::args().skip(1) {
         let q = initial.get_or_insert_with(String::new);

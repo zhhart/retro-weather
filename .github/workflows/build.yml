@@ -114,6 +114,23 @@ jobs:
           name: screenshots-${{ matrix.os }}
           path: shots
 
+  # Manual runs only: install the newest GitHub release over a throwaway
+  # copy with the freshly built updater, on each platform.
+  update-smoke:
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo build --release --bin weather
+      - shell: bash
+        run: packaging/update-smoke.sh target/release/weather$([ "$RUNNER_OS" = Windows ] && echo .exe)
+
   release:
     # Attach what built even if no hosted macOS runner was available.
     if: >-

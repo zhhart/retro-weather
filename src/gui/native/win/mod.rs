@@ -1555,6 +1555,7 @@ impl Gui {
                     }
                 }
                 Effect::Relaunch => app_core::relaunch(),
+                Effect::Restart(path) => app_core::restart(&path),
                 Effect::FocusSearch => unsafe {
                     SetFocus(h(hw.search));
                     SendMessageW(h(hw.search), EM_SETSEL, 0, -1);

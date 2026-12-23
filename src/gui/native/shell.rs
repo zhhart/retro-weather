@@ -12,6 +12,7 @@ use crate::map::{self, MapCmd};
 use crate::notify::Note;
 use crate::settings::{self, Appearance, Delivery, SCENES};
 use crate::theme::{self, Theme};
+use crate::updates::UpdateMode;
 use crate::views;
 use eframe::egui::{Color32, Pos2, Rect, Vec2};
 use std::collections::hash_map::DefaultHasher;
@@ -145,6 +146,9 @@ pub enum Effect {
     OpenUrl(String),
     /// Restart in the retro app (a retro theme was chosen).
     Relaunch,
+    /// Start the newly installed version (a file or a macOS app bundle) and
+    /// quit.
+    Restart(std::path::PathBuf),
     /// Open the separate Settings window (macOS).
     SettingsWindow,
     /// Put keyboard focus in the search field.
@@ -433,6 +437,9 @@ impl Shell {
         if up.data_changed || up.events_changed || up.error_changed {
             fx.push(Effect::Rebuild);
             fx.push(Effect::Chrome);
+        }
+        if up.update_changed && (self.page == Page::Settings || self.mac) {
+            fx.push(Effect::Rebuild);
         }
         // Clocks and "updated N min ago" text.
         let minute = (util::now_unix() / 60.0) as i64;
@@ -1896,6 +1903,53 @@ impl Shell {
             );
         }
 
+        // Updates
+        let uv = self.core.updater.view(s.updates);
+        let mode = UpdateMode::ALL
+            .iter()
+            .position(|m| *m == s.updates)
+            .unwrap_or(0);
+        let mut upd_buttons = Vec::new();
+        if uv.can_check {
+            upd_buttons.push(button("upd-check", "Check now"));
+        }
+        if uv.can_install {
+            upd_buttons.push(button_kind(
+                "upd-install",
+                "Install now",
+                BtnKind::Primary,
+                true,
+            ));
+        }
+        if uv.can_restart {
+            upd_buttons.push(button_kind(
+                "upd-restart",
+                "Restart now",
+                BtnKind::Primary,
+                true,
+            ));
+        }
+        if uv.notes.is_some() {
+            upd_buttons.push(button("upd-notes", "Release notes"));
+        }
+        let update_rows = vec![
+            self.setting_row(
+                "New versions",
+                choice(
+                    "set-updates",
+                    &UpdateMode::ALL.map(|m| m.label()),
+                    mode,
+                ),
+                None,
+            ),
+            para(uv.status, TextStyle::Body),
+            row(8.0, upd_buttons),
+            para(
+                "Updates come from the project's GitHub releases. Each download is checked against the SHA-256 checksum GitHub publishes for it before anything is replaced.",
+                TextStyle::Caption,
+            ),
+        ];
+
         let about = vec![
             text(format!("Weather {}", env!("CARGO_PKG_VERSION")), TextStyle::Strong),
             para(
@@ -1909,10 +1963,11 @@ impl Shell {
             out.push(text("Settings", TextStyle::Title));
         }
         out.push(self.section("Appearance", look_rows));
-        out.push(self.section("Units and updates", unit_rows));
+        out.push(self.section("Units and time", unit_rows));
         out.push(self.section("Notifications", note_rows));
         out.push(self.section("Natural events", ev_rows));
         out.push(self.section("Places", place_rows));
+        out.push(self.section("Updates", update_rows));
         out.push(self.section("About", about));
         out
     }
@@ -2116,6 +2171,29 @@ impl Shell {
                 }
             }
 
+            // ---- updates
+            "set-updates" => {
+                if let Some(i) = sel(&ev) {
+                    self.core.settings.updates = UpdateMode::ALL[i.min(2)];
+                    self.save();
+                }
+            }
+            "upd-check" => {
+                let auto = self.core.settings.updates == UpdateMode::Auto;
+                self.core.updater.check_now(auto);
+            }
+            "upd-install" => self.core.updater.install_now(),
+            "upd-restart" => {
+                if let Some(p) = self.core.updater.restart_path() {
+                    return vec![Effect::Restart(p)];
+                }
+            }
+            "upd-notes" => {
+                if let Some(u) = self.core.updater.view(self.core.settings.updates).notes {
+                    fx.push(Effect::OpenUrl(u));
+                }
+            }
+
             // ---- settings
             "set-theme" => {
                 if let Some(i) = sel(&ev) {
@@ -2231,6 +2309,7 @@ impl Shell {
                         severe: false,
                         is_alert: false,
                         event: None,
+                        update: false,
                     },
                     os,
                     popup: s.delivery.builtin(),
@@ -2317,8 +2396,15 @@ impl Shell {
     }
 
     /// A notification was clicked: show what it is about.
-    pub fn open_note(&mut self, note: &Note) {
-        if let Some(id) = note.event.as_ref().filter(|s| !s.is_empty()) {
+    /// Show what a clicked notification is about. Returns true when the
+    /// front end should open its separate Settings window (macOS).
+    pub fn open_note(&mut self, note: &Note) -> bool {
+        if note.update {
+            if self.mac {
+                return true;
+            }
+            self.page = Page::Settings;
+        } else if let Some(id) = note.event.as_ref().filter(|s| !s.is_empty()) {
             self.core.events.select(id.clone());
             self.page = Page::Events;
         } else if note.event.is_some() {
@@ -2328,6 +2414,7 @@ impl Shell {
         } else {
             self.page = Page::Overview;
         }
+        false
     }
 }
 

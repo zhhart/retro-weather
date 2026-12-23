@@ -1137,6 +1137,7 @@ impl Gui {
                     );
                 }
                 Effect::Relaunch => app_core::relaunch(),
+                Effect::Restart(path) => app_core::restart(&path),
                 Effect::FocusSearch => {
                     self.search.grab_focus();
                 }
