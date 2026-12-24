@@ -997,15 +997,15 @@ fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
     x = lab.right() + 8.0;
 
     // Fixed-width controls; the search field takes what is left.
-    let settings_label = if app.mac_platform {
+    let mut settings_label = if app.mac_platform {
         "Preferences"
     } else {
         "Settings"
     };
-    let w_settings = draw::text_width(ui.painter(), settings_label, 12.5, false) + 44.0;
+    let mut w_settings = draw::text_width(ui.painter(), settings_label, 12.5, false) + 44.0;
     let (w_go, w_here, w_star, w_places, w_refresh, w_units) = (46.0, 30.0, 30.0, 92.0, 30.0, 72.0);
     let theme_w = (rect.width() * 0.2).clamp(150.0, 230.0);
-    let fixed = w_go
+    let mut fixed = w_go
         + w_here
         + w_star
         + w_places
@@ -1016,6 +1016,12 @@ fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
         + 10.0
         + theme_w
         + 10.0;
+    if rect.right() - x - fixed < 130.0 {
+        // Narrow window: just the gear.
+        fixed -= w_settings - 30.0;
+        w_settings = 30.0;
+        settings_label = "";
+    }
     let field_w = (rect.right() - x - fixed).clamp(120.0, 340.0);
     let fr = Rect::from_min_size(Pos2::new(x, y), Vec2::new(field_w, h));
     let resp = draw::text_field(
@@ -1073,9 +1079,13 @@ fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
             app.core.refresh();
         }
     }
+    let settings_r = place(w_settings);
+    if settings_label.is_empty() {
+        glossary_hint(settings_r, "settings");
+    }
     if draw::icon_button(
         ui,
-        place(w_settings),
+        settings_r,
         Id::new("settings-btn"),
         settings_label,
         Icon::Gear,
