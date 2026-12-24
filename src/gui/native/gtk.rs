@@ -17,6 +17,7 @@ use std::sync::Arc;
 const APP_ID: &str = "io.github.zhhart.RetroWeather";
 
 const CSS: &str = "
+button.wx-narrow { min-width: 0; padding-left: 4px; padding-right: 4px; }
 .wx-hero { font-size: 46px; font-weight: 300; }
 .wx-warning { background-color: alpha(@warning_color, 0.16); }
 .wx-info { background-color: alpha(@accent_bg_color, 0.10); }
@@ -409,6 +410,10 @@ impl Controls for Ops<'_> {
                         }
                     }
                     BtnKind::Normal => {}
+                }
+                if label.chars().count() == 1 {
+                    // "+" and "−" keep to the width the layout gives them.
+                    b.add_css_class("wx-narrow");
                 }
                 b.set_sensitive(*enabled);
                 b.connect_clicked(move |_| ctl.push(&k, Ev::Click));
@@ -1301,6 +1306,8 @@ fn build(app: &adw::Application, initial: Option<String>) -> Rc<RefCell<Gui>> {
     places_btn.set_tooltip_text(Some("Favorite places"));
     places_btn.set_popover(Some(&pop));
     let fav = gtk::Button::from_icon_name("non-starred-symbolic");
+    let here = gtk::Button::from_icon_name("find-location-symbolic");
+    here.set_tooltip_text(Some("My location"));
     let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
     refresh.set_tooltip_text(Some("Refresh"));
     let spinner = gtk::Spinner::new();
@@ -1308,6 +1315,7 @@ fn build(app: &adw::Application, initial: Option<String>) -> Rc<RefCell<Gui>> {
     let header = adw::HeaderBar::new();
     header.set_title_widget(Some(&title));
     header.pack_start(&search);
+    header.pack_start(&here);
     header.pack_end(&refresh);
     header.pack_end(&spinner);
     header.pack_end(&fav);
@@ -1411,6 +1419,8 @@ fn build(app: &adw::Application, initial: Option<String>) -> Rc<RefCell<Gui>> {
         search.connect_activate(move |e| c.push("tb-search", Ev::Submit(e.text().to_string())));
         let c = ctl.clone();
         search.connect_search_changed(move |e| c.push("tb-search", Ev::Text(e.text().to_string())));
+        let c = ctl.clone();
+        here.connect_clicked(move |_| c.push("tb-here", Ev::Click));
         let c = ctl.clone();
         fav.connect_clicked(move |_| c.push("tb-fav", Ev::Click));
         let c = ctl.clone();

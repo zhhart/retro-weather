@@ -28,6 +28,10 @@
     <string>11.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSLocationUsageDescription</key>
+    <string>Weather shows the forecast and the map for where you are when you press My location.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Weather shows the forecast and the map for where you are when you press My location.</string>
     <key>NSHumanReadableCopyright</key>
     <string>MIT License. Weather data by Open-Meteo.com (CC BY 4.0).</string>
 </dict>

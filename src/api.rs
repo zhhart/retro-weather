@@ -200,6 +200,38 @@ impl Client {
             .collect())
     }
 
+    /// Place name for coordinates, from OpenStreetMap's Nominatim. The caller
+    /// rounds them; the service only needs to know the town.
+    pub fn place_name(&self, lat: f64, lon: f64) -> Result<(String, Option<String>), String> {
+        let q = [
+            ("format", "jsonv2".to_string()),
+            ("lat", format!("{lat:.2}")),
+            ("lon", format!("{lon:.2}")),
+            ("zoom", "13".into()),
+            ("layer", "address".into()),
+            ("accept-language", "en".into()),
+        ];
+        let text = self.get_text(
+            &endpoint(
+                "WEATHER_REVERSE_URL",
+                "https://nominatim.openstreetmap.org/reverse",
+            ),
+            &q,
+            "application/json",
+        )?;
+        parse_place_name(&text).ok_or_else(|| "no place name here".into())
+    }
+
+    /// Rough position from the internet address, by GeoJS (open source).
+    pub fn locate_by_address(&self) -> Result<AddressEstimate, String> {
+        let text = self.get_text(
+            &endpoint("WEATHER_ADDRESS_URL", "https://get.geojs.io/v1/ip/geo.json"),
+            &[],
+            "application/json",
+        )?;
+        parse_address_estimate(&text).ok_or_else(|| "no position for this address".into())
+    }
+
     pub fn geocode(&self, name: &str, count: u32) -> Result<Vec<Place>, String> {
         let q = [
             ("name", name.to_string()),
@@ -363,6 +395,77 @@ impl Place {
         }
         parts.join(", ")
     }
+}
+
+/// Estimates with a larger radius than this are not used.
+const MAX_ESTIMATE_KM: f64 = 200.0;
+
+/// A position worked out from the internet address.
+#[derive(Debug, Clone)]
+pub struct AddressEstimate {
+    pub place: crate::location::Location,
+    pub accuracy_km: f64,
+}
+
+/// "Town, State, Country", leaving out repeats ("Berlin, Germany").
+fn join_place(parts: &[Option<&str>]) -> Option<String> {
+    let mut out: Vec<&str> = Vec::new();
+    for p in parts.iter().flatten() {
+        if !p.is_empty() && !out.contains(p) {
+            out.push(p);
+        }
+    }
+    (!out.is_empty()).then(|| out.join(", "))
+}
+
+fn parse_place_name(text: &str) -> Option<(String, Option<String>)> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let a = &v["address"];
+    let get = |k: &str| a[k].as_str();
+    let town = [
+        "city",
+        "town",
+        "village",
+        "municipality",
+        "hamlet",
+        "suburb",
+        "county",
+    ]
+    .iter()
+    .find_map(|k| get(k));
+    let name = join_place(&[town, get("state"), get("country")])?;
+    Some((name, get("country_code").map(str::to_uppercase)))
+}
+
+fn parse_address_estimate(text: &str) -> Option<AddressEstimate> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    // Numbers arrive as strings, and unknown fields are missing or "nil".
+    let num = |k: &str| {
+        v[k].as_f64()
+            .or_else(|| v[k].as_str().and_then(|s| s.parse().ok()))
+            .filter(|n: &f64| n.is_finite())
+    };
+    let get = |k: &str| v[k].as_str().filter(|s| !s.is_empty() && *s != "nil");
+    let (lat, lon) = (num("latitude")?, num("longitude")?);
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return None;
+    }
+    // Often only the country is known, and the position is its middle. A
+    // forecast for that would mislead.
+    let accuracy_km = num("accuracy").filter(|a| *a > 0.0).unwrap_or(50.0);
+    if get("city").is_none() || accuracy_km > MAX_ESTIMATE_KM {
+        return None;
+    }
+    let name = join_place(&[get("city"), get("region"), get("country")])?;
+    Some(AddressEstimate {
+        place: crate::location::Location {
+            name,
+            lat,
+            lon,
+            country_code: get("country_code").map(str::to_uppercase),
+        },
+        accuracy_km,
+    })
 }
 
 // ----------------------------------------------------------------- forecast
@@ -589,4 +692,40 @@ pub struct Alert {
     pub ends: Option<String>,
     pub area_desc: Option<String>,
     pub sender_name: Option<String>,
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn place_names_from_nominatim() {
+        let us = r#"{"address":{"suburb":"LoDo","city":"Denver","state":"Colorado","country":"United States","country_code":"us"}}"#;
+        assert_eq!(
+            parse_place_name(us),
+            Some(("Denver, Colorado, United States".into(), Some("US".into())))
+        );
+        let berlin = r#"{"address":{"city":"Berlin","state":"Berlin","country":"Germany","country_code":"de"}}"#;
+        assert_eq!(parse_place_name(berlin).unwrap().0, "Berlin, Germany");
+        let rural = r#"{"address":{"county":"Park County","state":"Wyoming","country":"United States","country_code":"us"}}"#;
+        assert!(parse_place_name(rural)
+            .unwrap()
+            .0
+            .starts_with("Park County"));
+        assert_eq!(parse_place_name(r#"{"error":"Unable to geocode"}"#), None);
+    }
+
+    #[test]
+    fn estimates_from_geojs() {
+        let full = r#"{"latitude":"39.7388","longitude":"-104.9868","accuracy":20,"city":"Denver","region":"Colorado","country":"United States","country_code":"US"}"#;
+        let e = parse_address_estimate(full).unwrap();
+        assert_eq!(e.place.name, "Denver, Colorado, United States");
+        assert_eq!((e.place.lat, e.accuracy_km), (39.7388, 20.0));
+        let country = r#"{"latitude":"37.751","longitude":"-97.822","accuracy":1000,"country":"United States","country_code":"US"}"#;
+        assert!(parse_address_estimate(country).is_none());
+        let vague = full.replace("\"accuracy\":20", "\"accuracy\":500");
+        assert!(parse_address_estimate(&vague).is_none());
+        assert!(parse_address_estimate(r#"{"latitude":"nil","longitude":"nil"}"#).is_none());
+        assert!(parse_address_estimate("<html>").is_none());
+    }
 }

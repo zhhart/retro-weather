@@ -140,6 +140,11 @@ struct Key {
 
 // --------------------------------------------------------------- geometry
 
+/// Length of the full map width in metres along this latitude.
+fn world_metres(lat: f64) -> f32 {
+    (40_075_016.7 * lat.to_radians().cos().max(0.01)) as f32
+}
+
 /// Longitude/latitude -> Web Mercator world coordinates in 0..1.
 pub fn to_world(lat: f64, lon: f64) -> Vec2 {
     let lat = lat.clamp(-85.0511, 85.0511).to_radians();
@@ -641,6 +646,8 @@ pub enum MarkerKind {
     Current,
     Home,
     Favorite,
+    /// Where the computer is ("My location").
+    Here,
 }
 
 pub struct Marker {
@@ -648,10 +655,21 @@ pub struct Marker {
     pub kind: MarkerKind,
 }
 
+impl Marker {
+    /// Stands for the computer's own position.
+    fn is_here(&self, here: (f64, f64, f64)) -> bool {
+        matches!(self.kind, MarkerKind::Here | MarkerKind::Current)
+            && (self.place.lat - here.0).abs() < 0.0051
+            && (self.place.lon - here.1).abs() < 0.0051
+    }
+}
+
 pub enum Action {
     Go(Favorite),
     /// Open the Natural Events tab with this event selected.
     EventDetails(String),
+    /// "My location" was pressed.
+    Locate,
 }
 
 /// Persisted layer options.
@@ -679,6 +697,8 @@ pub struct MapState {
     center: Vec2,
     zoom: f32,
     fitted: bool,
+    /// The computer's position (latitude, longitude, accuracy in metres).
+    pub here: Option<(f64, f64, f64)>,
     /// Points to frame on the next draw (set by `focus`).
     focus_pts: Option<Vec<Vec2>>,
     pub selected_event: Option<String>,
@@ -703,6 +723,7 @@ impl MapState {
             center: Vec2::new(0.5, 0.4),
             zoom: 3.0,
             fitted: false,
+            here: None,
             focus_pts: None,
             selected_event: None,
             radar: true,
@@ -811,6 +832,36 @@ impl MapState {
             self.focus_pts = Some(pts.iter().map(|(a, b)| to_world(*a, *b)).collect());
             self.fitted = true;
         }
+    }
+
+    /// Centre on a position, close enough to recognise the area.
+    pub fn go_to(&mut self, lat: f64, lon: f64, accuracy_m: f64) {
+        self.center = to_world(lat, lon);
+        // A rough estimate gets a wider view.
+        self.zoom = if accuracy_m > 5_000.0 {
+            7.5
+        } else {
+            self.zoom.max(9.0)
+        };
+        self.focus_pts = None;
+        self.fitted = true;
+    }
+
+    /// The blue "you are here" dot with its accuracy circle.
+    fn draw_here(&self, p: &egui::Painter, rect: Rect) {
+        let Some((lat, lon, accuracy)) = self.here else {
+            return;
+        };
+        let at = self.to_screen(rect, to_world(lat, lon));
+        let blue = hex(0x1A73E8);
+        let r = accuracy as f32 / world_metres(lat) * self.world_px();
+        if r > 9.0 && at.distance(rect.center()) - r < rect.size().length() {
+            p.circle_filled(at, r, rgba(0x1A73E8, 34));
+            p.circle_stroke(at, r, Stroke::new(1.0_f32, rgba(0x1A73E8, 120)));
+        }
+        p.circle_filled(at + Vec2::new(0.0, 1.0), 9.0, rgba(0x000000, 50));
+        p.circle_filled(at, 8.0, Color32::WHITE);
+        p.circle_filled(at, 5.5, blue);
     }
 
     fn fit(&mut self, rect: Rect, markers: &[Marker]) {
@@ -1026,8 +1077,16 @@ impl MapState {
         let mut action = None;
         let positions: Vec<Pos2> = markers
             .iter()
-            .map(|m| self.to_screen(rect, to_world(m.place.lat, m.place.lon)))
+            .map(|m| {
+                // The place is rounded; its marker belongs on the exact dot.
+                let (lat, lon) = match self.here {
+                    Some(h) if m.is_here(h) => (h.0, h.1),
+                    _ => (m.place.lat, m.place.lon),
+                };
+                self.to_screen(rect, to_world(lat, lon))
+            })
             .collect();
+        self.draw_here(&p, rect);
         let briefs = std::mem::take(&mut self.briefs);
         egui::Area::new(Id::new("map-overlay"))
             .order(egui::Order::Middle)
@@ -1055,12 +1114,15 @@ impl MapState {
                         briefs.get(i).copied().flatten(),
                         th,
                         i,
+                        self.here.is_some_and(|h| markers[i].is_here(h)),
                     ) {
                         action = Some(a);
                     }
                 }
                 if !self.native_controls {
-                    self.controls(ui, rect, th, markers, events, layers);
+                    if self.controls(ui, rect, th, markers, events, layers) {
+                        action = Some(Action::Locate);
+                    }
                     if self.radar {
                         self.playback_bar(ui, rect, th);
                     }
@@ -1292,7 +1354,7 @@ impl MapState {
         markers: &[Marker],
         events: &[&Event],
         layers: &mut Layers,
-    ) {
+    ) -> bool {
         let pw = 284.0;
         let panel = Rect::from_min_size(rect.min + Vec2::new(10.0, 10.0), Vec2::new(pw, 36.0));
         let p = ui.painter().with_clip_rect(rect);
@@ -1324,6 +1386,11 @@ impl MapState {
             }
             self.fit_world(rect, &pts);
         }
+
+        let lr = Rect::from_min_size(Pos2::new(x, y), Vec2::new(28.0, 24.0));
+        let locate =
+            draw::icon_button(ui, lr, Id::new("map-here"), "", draw::Icon::Locate, th).clicked();
+        crate::glossary::zone(lr, "map_here");
 
         // Layers card
         let tc = ink(th);
@@ -1445,6 +1512,7 @@ impl MapState {
                 Some(rgba(0xFFFFFF, 220)),
             );
         }
+        locate
     }
 }
 
@@ -1683,6 +1751,7 @@ fn marker(
     b: Option<Brief>,
     th: &Theme,
     i: usize,
+    on_dot: bool,
 ) -> Option<Action> {
     let name = m
         .place
@@ -1741,6 +1810,7 @@ fn marker(
     let badge = match m.kind {
         MarkerKind::Home => Some(draw::Icon::Home),
         MarkerKind::Favorite => Some(draw::Icon::Star(true)),
+        MarkerKind::Here => Some(draw::Icon::Locate),
         MarkerKind::Current => None,
     };
     let mut nx = card.left() + 8.0;
@@ -1764,8 +1834,10 @@ fn marker(
         true,
         th.shadow,
     );
-    p.circle_filled(at, 4.0, if current { th.hot } else { th.accent });
-    p.circle_stroke(at, 4.0, Stroke::new(1.5_f32, Color32::WHITE));
+    if !on_dot {
+        p.circle_filled(at, 4.0, if current { th.hot } else { th.accent });
+        p.circle_stroke(at, 4.0, Stroke::new(1.5_f32, Color32::WHITE));
+    }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }

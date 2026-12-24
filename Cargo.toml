@@ -26,7 +26,7 @@ required-features = ["gtk"]
 
 [features]
 default = ["gui"]
-gui = ["dep:eframe", "dep:rodio", "dep:rfd", "dep:png"]
+gui = ["dep:eframe", "dep:rodio", "dep:rfd", "dep:png", "dep:ashpd", "dep:futures-lite"]
 # Linux: the native System look as a separate GTK 4 / libadwaita program.
 gtk = ["gui", "dep:gtk", "dep:adw"]
 # Developer tool: print heap statistics from weather-gui every few seconds.
@@ -43,11 +43,17 @@ gtk = { package = "gtk4", version = "0.11", optional = true, features = ["v4_14"
 adw = { package = "libadwaita", version = "0.9", optional = true, features = ["v1_5"] }
 eframe = { version = "0.31", optional = true, default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 
-# Windows: the native System look is built directly on Win32.
+# "My location" on Linux, through the desktop's location portal (rfd's file
+# dialogs already use ashpd).
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+ashpd = { version = "0.11", optional = true, default-features = false, features = ["async-std"] }
+futures-lite = { version = "2", optional = true }
+
+# macOS: the native System look (AppKit) and "My location" (Core Location).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
-  "std", "NSArray", "NSAttributedString", "NSDate", "NSDictionary", "NSGeometry", "NSIndexSet",
+  "std", "NSArray", "NSAttributedString", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSIndexSet",
   "NSNotification", "NSObjCRuntime", "NSObject", "NSRange", "NSRunLoop",
   "NSString", "NSTimer", "NSURL", "NSValue", "NSZone"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
@@ -66,8 +72,13 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
   "NSTrackingArea", "NSUserInterfaceItemIdentification", "NSUserInterfaceLayout",
   "NSUserInterfaceValidation", "NSView", "NSViewController", "NSWindow",
   "NSWorkspace"] }
+objc2-core-location = { version = "0.3", default-features = false, features = [
+  "std", "CLError", "CLLocation", "CLLocationManager", "CLLocationManagerDelegate"] }
 
+# Windows: the native System look is built directly on Win32; "My location"
+# uses the Windows Runtime (same version as the audio library).
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.54", features = ["Devices_Geolocation", "Foundation"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

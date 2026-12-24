@@ -13,6 +13,7 @@ mod draw;
 mod events;
 mod glossary;
 mod icons;
+mod locate;
 mod map;
 mod mem;
 mod native;
@@ -1002,15 +1003,16 @@ fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
         "Settings"
     };
     let w_settings = draw::text_width(ui.painter(), settings_label, 12.5, false) + 44.0;
-    let (w_go, w_star, w_places, w_refresh, w_units) = (46.0, 30.0, 92.0, 30.0, 72.0);
+    let (w_go, w_here, w_star, w_places, w_refresh, w_units) = (46.0, 30.0, 30.0, 92.0, 30.0, 72.0);
     let theme_w = (rect.width() * 0.2).clamp(150.0, 230.0);
     let fixed = w_go
+        + w_here
         + w_star
         + w_places
         + w_refresh
         + w_units
         + w_settings
-        + gap * 7.0
+        + gap * 8.0
         + 10.0
         + theme_w
         + 10.0;
@@ -1035,6 +1037,11 @@ fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
         let q = app.core.query.clone();
         app.core.fetch(app_core::Target::Query(q));
     }
+    let here_r = place(w_here);
+    if draw::icon_button(ui, here_r, Id::new("my-location"), "", Icon::Locate, &th).clicked() {
+        app.core.locate(app_core::LocateFor::Weather);
+    }
+    glossary_hint(here_r, "my_location");
     let star_r = place(w_star);
     let fav = app.core.is_favorite();
     let star = draw::icon_button(ui, star_r, Id::new("fav-star"), "", Icon::Star(fav), &th);
@@ -1263,7 +1270,10 @@ enum PlaceRow {
 fn places_menu(app: &mut App, ctx: &egui::Context, pos: Pos2, button: Rect) {
     let th = app.th_rc();
     let cur = app.core.current_fav();
-    let mut rows = vec![PlaceRow::Heading("Home")];
+    let mut rows = vec![
+        PlaceRow::Command("My location", Icon::Locate, 4),
+        PlaceRow::Heading("Home"),
+    ];
     match app.core.cfg.home() {
         Some(h) => {
             let here = cur
@@ -1289,22 +1299,18 @@ fn places_menu(app: &mut App, ctx: &egui::Context, pos: Pos2, button: Rect) {
     if cur.is_some() {
         if app.core.is_favorite() {
             rows.push(PlaceRow::Command(
-                "Remove current location from favorites",
+                "Remove this place from favorites",
                 Icon::Star(false),
                 1,
             ));
         } else {
             rows.push(PlaceRow::Command(
-                "Add current location to favorites",
+                "Add this place to favorites",
                 Icon::Star(true),
                 1,
             ));
         }
-        rows.push(PlaceRow::Command(
-            "Make current location my home",
-            Icon::Home,
-            2,
-        ));
+        rows.push(PlaceRow::Command("Make this place my home", Icon::Home, 2));
     }
     rows.push(PlaceRow::Command("Manage locations...", Icon::Gear, 3));
 
@@ -1453,6 +1459,7 @@ fn places_menu(app: &mut App, ctx: &egui::Context, pos: Pos2, button: Rect) {
     match command {
         1 => app.core.toggle_favorite(),
         2 => app.core.save_home(),
+        4 => app.core.locate(app_core::LocateFor::Weather),
         3 => {
             let cfg = app.core.cfg.clone();
             app.dialog.open_with(&app.core.settings, app.theme, &cfg, 1);
@@ -1594,8 +1601,12 @@ fn theme_menu(app: &mut App, ctx: &egui::Context, pos: Pos2, button: Rect) {
 fn balloon(ctx: &egui::Context, th: &Theme, tip: Pos2, msg: &str) {
     let p = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("balloon")));
     let w = 320.0;
-    let lines: Vec<String> = msg.lines().map(str::to_string).collect();
-    let h = 36.0 + lines.len().min(6) as f32 * 15.0;
+    let mut lines: Vec<String> = msg
+        .lines()
+        .flat_map(|l| views::wrap_lines(&p, l.trim(), 11.5, false, w - 42.0, 4))
+        .collect();
+    lines.truncate(6);
+    let h = 36.0 + lines.len() as f32 * 15.0;
     let r = Rect::from_min_size(tip + Vec2::new(-24.0, 12.0), Vec2::new(w, h));
     p.rect_filled(
         r.translate(Vec2::new(2.0, 3.0)),
@@ -1636,6 +1647,8 @@ fn balloon(ctx: &egui::Context, th: &Theme, tip: Pos2, msg: &str) {
         || msg.contains("too short")
     {
         "Location not found"
+    } else if msg.contains("your location") || msg.starts_with("Your location") {
+        "My location"
     } else {
         "Could not get the weather"
     };
@@ -1649,13 +1662,12 @@ fn balloon(ctx: &egui::Context, th: &Theme, tip: Pos2, msg: &str) {
         true,
         None,
     );
-    for (i, l) in lines.iter().take(6).enumerate() {
-        let l = draw::fit(&p, l.trim(), 11.5, false, w - 40.0);
+    for (i, l) in lines.iter().enumerate() {
         text(
             &p,
             r.min + Vec2::new(30.0, 28.0 + i as f32 * 15.0),
             Align2::LEFT_TOP,
-            &l,
+            l,
             11.5,
             Color32::BLACK,
             false,
@@ -1671,7 +1683,9 @@ fn status_bar(app: &App, ui: &mut Ui, rect: Rect, now: f64) {
     let p = ui.painter_at(rect);
     if th.ticker {
         if let Some(d) = &app.core.data {
-            if app.core.loading_since.is_some() {
+            if app.core.is_locating() {
+                views::ticker(&p, rect, th, "Finding your location...", now);
+            } else if app.core.loading_since.is_some() {
                 views::ticker(&p, rect, th, "Retrieving the latest forecast data...", now);
             } else {
                 let mut cache = app.ticker.borrow_mut();
@@ -1736,12 +1750,16 @@ fn status_bar(app: &App, ui: &mut Ui, rect: Rect, now: f64) {
         let pos = Pos2::new(pr.left() + 6.0, pr.center().y);
         match i {
             0 => {
-                if app.core.loading_since.is_some() {
+                if app.core.loading_since.is_some() || app.core.is_locating() {
                     let tr = text(
                         &p,
                         pos,
                         Align2::LEFT_CENTER,
-                        "Retrieving forecast...",
+                        if app.core.is_locating() {
+                            "Finding your location..."
+                        } else {
+                            "Retrieving forecast..."
+                        },
                         11.5,
                         tc,
                         false,
@@ -2009,14 +2027,9 @@ fn tab_area(app: &mut App, ui: &mut Ui, rect: Rect, now: f64) {
     match &app.core.data {
         None => {
             let p = ui.painter_at(content);
-            if app.core.loading_since.is_some() {
-                views::message(
-                    &p,
-                    content,
-                    &th,
-                    "Retrieving forecast...",
-                    "Contacting Open-Meteo, Copernicus CAMS and the National Weather Service.",
-                );
+            if app.core.loading_since.is_some() || app.core.is_locating() {
+                let (head, body) = loading_text(app);
+                views::message(&p, content, &th, head, body);
                 let bar = Rect::from_center_size(
                     Pos2::new(content.center().x, content.top() + 170.0),
                     Vec2::new(260.0, 18.0),
@@ -2076,6 +2089,21 @@ fn events_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme, now: f64) {
     }
 }
 
+/// What the empty page says while something is on its way.
+fn loading_text(app: &App) -> (&'static str, &'static str) {
+    if app.core.is_locating() {
+        (
+            "Finding your location...",
+            "If your computer asks, allow Weather to use your location.",
+        )
+    } else {
+        (
+            "Retrieving forecast...",
+            "Contacting Open-Meteo, Copernicus CAMS and the National Weather Service.",
+        )
+    }
+}
+
 fn map_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) {
     let markers = app.core.map_markers();
     let client = app.core.client.clone();
@@ -2102,6 +2130,11 @@ fn map_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) {
     let before = opts;
     app.map.source = app.core.settings.us_source;
     app.map.clock12 = app.core.clock12();
+    app.map.here = app
+        .core
+        .position
+        .as_ref()
+        .map(|p| (p.lat, p.lon, p.accuracy_m));
     let action = app
         .map
         .show(ui, rect, th, &client, &markers, &evs, &mut opts, imperial);
@@ -2121,6 +2154,10 @@ fn map_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) {
     }
     match action {
         Some(map::Action::Go(f)) => app.core.go_to(&f),
+        Some(map::Action::Locate) => match app.core.recent_position() {
+            Some(p) => app.map.go_to(p.lat, p.lon, p.accuracy_m),
+            None => app.core.locate(app_core::LocateFor::Map),
+        },
         Some(map::Action::EventDetails(id)) => {
             app.core.events.select(id);
             app.tab = Tab::Events;
@@ -2251,7 +2288,7 @@ fn welcome(p: &egui::Painter, rect: Rect, th: &Theme) {
         p,
         Pos2::new(r.center().x, r.top() + 156.0),
         Align2::CENTER_CENTER,
-        "Enter a city, ZIP code, or coordinates above and press Go.",
+        "Enter a city, ZIP code, or coordinates above and press Go, or use My location.",
         12.5,
         tc,
         false,
@@ -2295,6 +2332,11 @@ impl eframe::App for App {
         let up = self.core.tick();
         if up.data_changed {
             self.ticker.replace((0.0, 0.0, String::new()));
+        }
+        if up.show_position {
+            if let Some(p) = &self.core.position {
+                self.map.go_to(p.lat, p.lon, p.accuracy_m);
+            }
         }
         if !up.notes.is_empty() {
             let s = self.core.settings.clone();
@@ -2465,6 +2507,7 @@ impl eframe::App for App {
         glossary::show(ctx, &th, self.core.settings.tooltips, blocked);
 
         if self.core.loading_since.is_some()
+            || self.core.is_locating()
             || (self.th().ticker && self.core.data.is_some())
             || self.toasts.is_active()
         {

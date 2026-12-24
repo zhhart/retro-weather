@@ -6,7 +6,7 @@
 //! It only re-arranges existing features; every control maps to something the
 //! standard layout already offers.
 
-use crate::app_core;
+use crate::app_core::{self, LocateFor};
 use crate::draw::{self, text, Btn, Caption, Icon};
 use crate::theme::{hex, mix, rgba, Theme};
 use crate::views::{self, Tab};
@@ -273,7 +273,9 @@ fn sidebar_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, side: Rect, th: &Th
     );
 
     // Date/time and connection status.
-    let (status, ok) = if app.core.loading_since.is_some() {
+    let (status, ok) = if app.core.is_locating() {
+        ("Finding your location…", true)
+    } else if app.core.loading_since.is_some() {
         ("Updating forecast…", true)
     } else if app.core.error.is_some() && app.core.data.is_none() {
         ("No connection", false)
@@ -296,7 +298,7 @@ fn sidebar_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, side: Rect, th: &Th
                 views::local_clock(d, app.core.clock12(), false)
             )
         }
-        None => String::from("—"),
+        None => String::from("--"),
     };
     text(
         p,
@@ -334,7 +336,7 @@ fn sidebar_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, side: Rect, th: &Th
     let items = [
         (Tab::Overview, "OVERVIEW".to_string()),
         (Tab::Hourly, "HOURLY FORECAST".to_string()),
-        (Tab::Daily, "16 DAY FORECAST".to_string()),
+        (Tab::Daily, "DAILY FORECAST".to_string()),
         (Tab::Map, "RADAR & MAPS".to_string()),
         (Tab::Air, "AIR QUALITY".to_string()),
         (Tab::Alerts, alerts),
@@ -621,7 +623,7 @@ fn header_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, header: Rect, th: &T
         }
     } else {
         let mut lx = x + 24.0;
-        let (change, r1) = link(ui, p, Pos2::new(lx, ly), "Change Location", 12.5, true);
+        let (change, r1) = link(ui, p, Pos2::new(lx, ly), "Change Location", 11.5, true);
         if change {
             app.desk_search = true;
             app.desk_search_focus = true;
@@ -629,23 +631,29 @@ fn header_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, header: Rect, th: &T
             field_rect =
                 Rect::from_min_size(Pos2::new(x + 24.0, ly - 12.0), Vec2::new(260.0, 24.0));
         }
-        lx = r1.right() + 18.0;
+        lx = r1.right() + 12.0;
+        let (here, rh) = link(ui, p, Pos2::new(lx, ly), "My Location", 11.5, true);
+        if here {
+            app.core.locate(LocateFor::Weather);
+        }
+        crate::glossary::zone(rh, "my_location");
+        lx = rh.right() + 12.0;
         if app.core.data.is_some() {
             let fav = if app.core.is_favorite() {
                 "Remove Favorite"
             } else {
-                "Save as Favorite"
+                "Save Favorite"
             };
-            let (f, r2) = link(ui, p, Pos2::new(lx, ly), fav, 12.5, true);
+            let (f, r2) = link(ui, p, Pos2::new(lx, ly), fav, 11.5, true);
             if f {
                 app.core.toggle_favorite();
             }
-            lx = r2.right() + 18.0;
-            let (rf, r3) = link(ui, p, Pos2::new(lx, ly), "Refresh", 12.5, true);
+            lx = r2.right() + 12.0;
+            let (rf, r3) = link(ui, p, Pos2::new(lx, ly), "Refresh", 11.5, true);
             if rf {
                 app.core.refresh();
             }
-            lx = r3.right() + 18.0;
+            lx = r3.right() + 12.0;
             let imp = app
                 .core
                 .settings
@@ -656,7 +664,7 @@ fn header_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, header: Rect, th: &T
                 p,
                 Pos2::new(lx, ly),
                 if imp { "Show °C" } else { "Show °F" },
-                12.5,
+                11.5,
                 true,
             );
             if u {
@@ -750,14 +758,9 @@ fn main_ui(app: &mut App, ui: &mut Ui, main: Rect, th: &Theme, now: f64) {
     }
     let Some(d) = app.core.data.as_ref() else {
         let p = ui.painter_at(main);
-        if app.core.loading_since.is_some() {
-            views::message(
-                &p,
-                main,
-                th,
-                "Retrieving forecast...",
-                "Contacting Open-Meteo, Copernicus CAMS and the National Weather Service.",
-            );
+        if app.core.loading_since.is_some() || app.core.is_locating() {
+            let (head, body) = crate::loading_text(app);
+            views::message(&p, main, th, head, body);
             let bar = Rect::from_center_size(
                 Pos2::new(main.center().x, main.top() + 170.0),
                 Vec2::new(260.0, 18.0),
@@ -774,7 +777,7 @@ fn main_ui(app: &mut App, ui: &mut Ui, main: Rect, th: &Theme, now: f64) {
     }
     let title = match app.tab {
         Tab::Hourly => "Hourly Forecast",
-        Tab::Daily => "16 Day Forecast",
+        Tab::Daily => "Daily Forecast",
         Tab::Map => "Radar & Maps",
         Tab::Air => "Air Quality",
         _ => "Weather Alerts",

@@ -384,6 +384,9 @@ impl Shell {
         if let Some(n) = self.core.current_notice(5) {
             return Some((n.to_string(), false));
         }
+        if self.core.is_locating() {
+            return Some(("Finding your location…".into(), false));
+        }
         if self.core.is_loading() {
             return Some(("Loading forecast…".into(), false));
         }
@@ -436,7 +439,13 @@ impl Shell {
         if up.events_changed {
             self.map_surface.invalidate();
         }
-        if up.data_changed || up.events_changed || up.error_changed {
+        if up.position_changed {
+            if let Some(p) = self.core.position.as_ref().filter(|_| up.show_position) {
+                self.map.go_to(p.lat, p.lon, p.accuracy_m);
+            }
+            self.map_surface.invalidate();
+        }
+        if up.data_changed || up.events_changed || up.error_changed || up.position_changed {
             fx.push(Effect::Rebuild);
             fx.push(Effect::Chrome);
         }
@@ -570,9 +579,15 @@ impl Shell {
                 };
                 let before = layers;
                 let mut action = None;
+                let here = self
+                    .core
+                    .position
+                    .as_ref()
+                    .map(|p| (p.lat, p.lon, p.accuracy_m));
                 let map = &mut self.map;
                 map.source = settings.us_source;
                 map.clock12 = clock12;
+                map.here = here;
                 let status = map.radar_status();
                 let img = self.map_surface.render(size, scale, None, |ui, r| {
                     action = map.show(ui, r, &th, &client, &markers, &evs, &mut layers, imperial);
@@ -593,6 +608,8 @@ impl Shell {
                         self.core.go_to(&f);
                         fx.push(Effect::Chrome);
                     }
+                    // Native controls have their own button.
+                    Some(map::Action::Locate) => {}
                     Some(map::Action::EventDetails(id)) => {
                         self.core.events.select(id);
                         self.page = Page::Events;
@@ -662,7 +679,9 @@ impl Shell {
     }
 
     fn welcome(&self) -> Node {
-        let msg = if self.core.is_loading() {
+        let msg = if self.core.is_locating() {
+            "Finding your location. If your computer asks, allow Weather to use it."
+        } else if self.core.is_loading() {
             "Loading the forecast…"
         } else {
             "Search for a city, ZIP code or coordinates to see its weather."
@@ -677,12 +696,10 @@ impl Shell {
                     para(msg, TextStyle::Secondary),
                     row(
                         8.0,
-                        vec![button_kind(
-                            "welcome-search",
-                            "Search",
-                            BtnKind::Primary,
-                            true,
-                        )],
+                        vec![
+                            button_kind("welcome-search", "Search", BtnKind::Primary, true),
+                            button("tb-here", "Use my location").tip(self.tip("my_location")),
+                        ],
                     ),
                 ],
             ),
@@ -1411,11 +1428,14 @@ impl Shell {
         let mut controls = vec![
             button("map-zoom-in", "+").width(36.0),
             button("map-zoom-out", "−").width(36.0),
+            button("map-here", "My location").tip(self.tip("map_here")),
             button("map-fit", "Fit places"),
             button("map-fit-events", "Fit events"),
-            spacer().width(8.0),
-            check("map-radar", "Radar", self.map.radar).tip(self.tip("radar")),
+            spacer(),
+            check("map-events", "Natural events", s.map_events).tip(self.tip("eonet")),
         ];
+        let mut out = vec![row(8.0, controls).fill()];
+        controls = vec![check("map-radar", "Radar", self.map.radar).tip(self.tip("radar"))];
         if self.map.radar {
             controls.push(text("Opacity", TextStyle::Body).tip(self.tip("radar_opacity")));
             controls.push(
@@ -1423,26 +1443,26 @@ impl Shell {
                     "map-opacity",
                     (s.radar_opacity.clamp(10, 100) as f32 - 10.0) / 90.0,
                 )
-                .width(140.0),
+                .width(90.0),
             );
         }
-        controls.push(check("map-events", "Natural events", s.map_events).tip(self.tip("eonet")));
-        let mut out = vec![row(8.0, controls)];
+        // Radar time controls: on the same row if there is room.
+        if self.map.radar && self.width < 700.0 {
+            out.push(row(8.0, std::mem::take(&mut controls)));
+        }
         if self.map.radar {
             let playing = self.map.radar_status().playing;
-            out.push(row(
-                8.0,
-                vec![
-                    button("map-play", if playing { "Pause" } else { "Play" }).width(76.0),
-                    slider("map-scrub", self.map.scrub_value())
-                        .fill()
-                        .tip(self.tip("radar_time")),
-                    text(self.map.radar_label(), TextStyle::Body)
-                        .width(180.0)
-                        .tip(self.tip("radar_time")),
-                ],
-            ));
+            controls.extend([
+                button("map-play", if playing { "Pause" } else { "Play" }).width(76.0),
+                slider("map-scrub", self.map.scrub_value())
+                    .fill()
+                    .tip(self.tip("radar_time")),
+                text(self.map.radar_label(), TextStyle::Body)
+                    .width(170.0)
+                    .tip(self.tip("radar_time")),
+            ]);
         }
+        out.push(row(8.0, controls).fill());
         out.push(canvas(CanvasId::Map).fill().fill_h());
         out
     }
@@ -2014,7 +2034,7 @@ impl Shell {
         let about = vec![
             text(format!("Weather {}", env!("CARGO_PKG_VERSION")), TextStyle::Strong),
             para(
-                "Forecasts and air quality: Open-Meteo. US alerts, and US forecasts if chosen in Settings: National Weather Service. Natural events: NASA EONET. Map: OpenStreetMap contributors. Radar: NOAA NWS via Iowa Environmental Mesonet, Environment and Climate Change Canada, Deutscher Wetterdienst.",
+                "Forecasts and air quality: Open-Meteo. US alerts, and US forecasts if chosen in Settings: National Weather Service. Natural events: NASA EONET. Map and place names for My location: OpenStreetMap contributors. Location estimates: GeoJS. Radar: NOAA NWS via Iowa Environmental Mesonet, Environment and Climate Change Canada, Deutscher Wetterdienst.",
                 TextStyle::Secondary,
             ),
         ];
@@ -2087,6 +2107,10 @@ impl Shell {
                 self.core.refresh();
                 fx.push(Effect::Chrome);
             }
+            "tb-here" => {
+                self.core.locate(crate::app_core::LocateFor::Weather);
+                fx.push(Effect::Chrome);
+            }
             "tb-fav" => {
                 self.core.toggle_favorite();
                 fx.push(Effect::Chrome);
@@ -2132,6 +2156,16 @@ impl Shell {
             // ---- map
             "map-zoom-in" => self.map_cmd(MapCmd::Zoom(1.0)),
             "map-zoom-out" => self.map_cmd(MapCmd::Zoom(-1.0)),
+            "map-here" => match self.core.recent_position() {
+                Some(p) => {
+                    self.map.go_to(p.lat, p.lon, p.accuracy_m);
+                    self.map_surface.invalidate();
+                }
+                None => {
+                    self.core.locate(crate::app_core::LocateFor::Map);
+                    fx.push(Effect::Chrome);
+                }
+            },
             "map-fit" => self.map_cmd(MapCmd::FitPlaces),
             "map-fit-events" => {
                 self.core.settings.map_events = true;

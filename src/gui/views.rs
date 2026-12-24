@@ -140,7 +140,7 @@ pub fn short_time(iso: &str, clock12: bool) -> String {
     util::fmt_time(iso, clock12).trim().to_string()
 }
 
-fn wrap_lines(
+pub fn wrap_lines(
     p: &egui::Painter,
     s: &str,
     size: f32,

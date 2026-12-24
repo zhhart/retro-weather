@@ -105,6 +105,30 @@ pub fn resolve_query(client: &Client, q: &str) -> Result<Location, String> {
     })
 }
 
+/// The named place at these coordinates, rounded to 0.01 degrees (about 1 km).
+/// Always succeeds: without a name, the coordinates stand in for it.
+pub fn place_at(client: &Client, lat: f64, lon: f64) -> Location {
+    let round = |v: f64| (v * 100.0).round() / 100.0;
+    let mut loc = Location {
+        name: String::new(),
+        lat: round(lat),
+        lon: round(lon),
+        country_code: None,
+    };
+    let named = client
+        .place_name(loc.lat, loc.lon)
+        .ok()
+        .or_else(|| crate::nws::place_name(client, &loc));
+    match named {
+        Some((name, cc)) => {
+            loc.name = name;
+            loc.country_code = cc;
+        }
+        None => loc.name = format!("{:.2}, {:.2}", loc.lat, loc.lon),
+    }
+    loc
+}
+
 /// Countries that use Fahrenheit / imperial units by default.
 pub fn imperial_country(cc: Option<&str>) -> bool {
     matches!(cc, Some("US" | "LR" | "MM" | "PR"))

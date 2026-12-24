@@ -18,6 +18,8 @@ mod glossary;
 mod gtk_ui;
 #[path = "icons.rs"]
 mod icons;
+#[path = "locate.rs"]
+mod locate;
 #[path = "map.rs"]
 mod map;
 #[path = "mem.rs"]

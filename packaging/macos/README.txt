@@ -26,6 +26,12 @@ Look
   From November 1 to January 31 a holiday scene can be shown above
   every page (Settings > Appearance > Holiday scene).
 
+My location
+  The location button in the toolbar (Command-L) and "My location" on the
+  map ask macOS where you are. Allow it when macOS asks. To change your
+  mind later: System Settings > Privacy & Security > Location Services.
+  Because the app is not notarised, macOS may ask again after an update.
+
 Updates
   Weather installs new versions from GitHub by itself and tells you
   when one is ready (it takes effect the next time the app starts, or

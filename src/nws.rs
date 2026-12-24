@@ -565,6 +565,19 @@ fn point(client: &Client, lat: f64, lon: f64) -> Result<Point, Error> {
     Ok(out)
 }
 
+/// Nearest town to a US place, from the same service as its forecast.
+pub fn place_name(client: &Client, loc: &Location) -> Option<(String, Option<String>)> {
+    if !crate::location::maybe_us(loc) {
+        return None;
+    }
+    let url = format!("{API}/points/{},{}", coord(loc.lat), coord(loc.lon));
+    let v = get(client, &url).ok()?;
+    let p = &v["properties"]["relativeLocation"]["properties"];
+    let (city, st) = (p["city"].as_str()?, p["state"].as_str()?);
+    let state = crate::util::us_state_name(st).unwrap_or(st);
+    Some((format!("{city}, {state}, United States"), Some("US".into())))
+}
+
 /// Recent observations from the nearest station that reports a temperature.
 fn observations(client: &Client, p: &Point, now: i64) -> Option<Obs> {
     p.stations.iter().find_map(|(id, name)| {

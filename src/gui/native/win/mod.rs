@@ -128,6 +128,7 @@ struct Hw {
     viewport: isize,
     page: isize,
     search: isize,
+    here: isize,
     places: isize,
     fav: isize,
     refresh: isize,
@@ -242,8 +243,9 @@ fn arrange() {
     let refresh_x = w - px(16.0, s) - bw;
     let fav_x = refresh_x - gap - bw;
     let places_x = fav_x - gap - bw;
-    let search_w = px(260.0, s).min((places_x - px(12.0, s) - sw - px(160.0, s)).max(px(120.0, s)));
-    let search_x = places_x - px(12.0, s) - search_w;
+    let here_x = places_x - gap - bw;
+    let search_w = px(260.0, s).min((here_x - px(12.0, s) - sw - px(160.0, s)).max(px(120.0, s)));
+    let search_x = here_x - px(12.0, s) - search_w;
     let eh = px(32.0, s);
     let tw = px(TOAST_W, s);
     let th = px(TOAST_H, s);
@@ -261,6 +263,7 @@ fn arrange() {
         };
         mv(hw.side, 0, 0, sw, ht);
         mv(hw.search, search_x, (bar - eh) / 2, search_w, eh);
+        mv(hw.here, here_x, by, bw, bh);
         mv(hw.places, places_x, by, bw, bh);
         mv(hw.fav, fav_x, by, bw, bh);
         mv(hw.refresh, refresh_x, by, bw, bh);
@@ -1064,6 +1067,7 @@ struct Gui {
     fav_tip: String,
 }
 
+const GLYPH_LOCATE: &str = "\u{E81D}";
 const GLYPH_PLACES: &str = "\u{E728}";
 const GLYPH_STAR: &str = "\u{E734}";
 const GLYPH_STAR_FILL: &str = "\u{E735}";
@@ -1182,6 +1186,7 @@ impl Gui {
             );
             theme_control(h(hw.search), ThemeKind::Field, dark);
             for (b, glyph, word) in [
+                (hw.here, GLYPH_LOCATE, "Locate"),
                 (hw.places, GLYPH_PLACES, "Places"),
                 (hw.fav, GLYPH_STAR, "Save"),
                 (hw.refresh, GLYPH_REFRESH, "Refresh"),
@@ -1757,6 +1762,7 @@ pub fn run(initial: Option<String>) -> Result<i32, String> {
             ST.with(|st| st.keys.borrow_mut().insert(b as isize, key.to_string()));
             b
         };
+        let here = tool_btn("tb-here");
         let places = tool_btn("tb-places");
         let fav = tool_btn("tb-fav");
         let refresh = tool_btn("tb-refresh");
@@ -1810,6 +1816,7 @@ pub fn run(initial: Option<String>) -> Result<i32, String> {
                 viewport: viewport as isize,
                 page: page as isize,
                 search: search as isize,
+                here: here as isize,
                 places: places as isize,
                 fav: fav as isize,
                 refresh: refresh as isize,
@@ -1820,7 +1827,11 @@ pub fn run(initial: Option<String>) -> Result<i32, String> {
                 tip: tip as isize,
             });
         });
-        for (b, t) in [(places, "Favorite places"), (refresh, "Refresh (F5)")] {
+        for (b, t) in [
+            (here, "My location"),
+            (places, "Favorite places"),
+            (refresh, "Refresh (F5)"),
+        ] {
             ctrls::tool(tip, main, b as usize, true, rect(0, 0, 0, 0), Some(t));
         }
 

@@ -26,14 +26,14 @@ On every platform it:
 
 - follows the system light / dark mode (Settings > Appearance can force Light or Dark) and the
   system accent colour
-- keeps a sidebar with Overview, Hourly, 16-Day, Air Quality, Alerts, Map and Natural Events
+- keeps a sidebar with Overview, Hourly, Daily, Air Quality, Alerts, Map and Natural Events
   (and Settings on Windows and Linux), with badges for active alerts and nearby events
 - sends system notifications by default, with the system's default sound; in-window pop-ups are
   styled like the system's own and can be chosen instead (or as well) in Settings
 - honours the system's reduce-motion setting (the holiday scene stops animating)
 
 Keyboard: Ctrl+F / ⌘F search, Ctrl+R / F5 / ⌘R refresh, Ctrl+, / ⌘, settings; ⌘1-⌘7 switch pages
-on macOS.
+and ⌘L is My Location on macOS.
 
 **Holiday scenes in the System look.** From November 1 to January 31, Settings > Appearance >
 Holiday scene puts one of the animated holiday scenes (Front Yard, Living Room, Fireside, see
@@ -181,6 +181,24 @@ current place as home. Settings > Locations reorders, removes and re-homes favor
 starts, open" in Settings picks what you see first: your home location (default), the last location
 you had open, or no location.
 
+**My location:** the crosshair button in the toolbar (also in the Places menu, on the start page, and
+as a link in the Weather Desktop 2007 layout) finds where you are and shows the weather there. The
+crosshair or **My location** button on the map moves the map to you and marks the spot with a blue
+dot; a pale circle shows how exact the position is, and clicking the label opens the forecast there.
+
+- Your computer's own location service is asked first: Core Location on macOS, Windows location
+  services, and the desktop portal (GeoClue) on Linux. It may ask for permission. If you refuse, the
+  app stops there and says how to change it.
+- If the computer has no working location service, the position is estimated from your internet
+  address by [GeoJS](https://www.geojs.io/) and marked as approximate. It can be off by many miles,
+  and by much more on a VPN. When only the country is known, no forecast is shown.
+- Nothing is looked up until you press the button. The exact position stays on your computer:
+  OpenStreetMap (for the place name) and the weather services get it rounded to 0.01 degrees,
+  about 1 km. Map pictures are loaded for the area you look at, as always. The place is stored only
+  if you save it as a favorite or home, or if the app is set to reopen your last location.
+
+![My location on the map](screenshots/map-my-location.png)
+
 **Auto refresh:** off, or every 5, 10, 15 (default), 30 or 60 minutes. The status bar shows when the
 next update is due. F5 or the refresh button updates immediately.
 
@@ -259,6 +277,8 @@ weather update --check   # only report whether one is available
 | Current conditions, hourly (up to 16 days) and daily forecasts | [Open-Meteo](https://open-meteo.com) forecast API | "best match" blend of national weather service models: NOAA GFS/HRRR, ECMWF IFS, DWD ICON, Meteo-France, JMA, Environment Canada GEM, and others. Open-source server, CC BY 4.0 data. |
 | US forecasts and current conditions (optional) | [National Weather Service API](https://www.weather.gov/documentation/services-web-api) | Choose it in Settings ("US forecasts from") or with `--source nws`. See below. |
 | Place / postal code search | Open-Meteo geocoding | GeoNames database |
+| Place name for My location | [Nominatim](https://nominatim.org/) by OpenStreetMap | © OpenStreetMap contributors (ODbL). One lookup per press of the button, within the [usage policy](https://operations.osmfoundation.org/policies/nominatim/). In the US the National Weather Service names the place if Nominatim is unavailable. |
+| Approximate position without a location service | [GeoJS](https://www.geojs.io/) | Open-source lookup by internet address. Not used if you refuse permission. |
 | Air quality and pollen | Open-Meteo air quality API | Copernicus Atmosphere Monitoring Service (CAMS). Pollen is Europe only. |
 | Severe weather alerts | [NOAA National Weather Service](https://www.weather.gov/documentation/services-web-api) | Official US alerts (watches, warnings, advisories). US locations only. |
 | Map | [OpenStreetMap](https://www.openstreetmap.org/copyright) tiles | © OpenStreetMap contributors (ODbL). Used within the [tile usage policy](https://operations.osmfoundation.org/policies/tiles/): identifying User-Agent, at most 2 download threads, on-disk cache. |
@@ -430,6 +450,10 @@ is the GPU driver and shared libraries rather than the app's own heap.
 - `packaging/update-smoke.sh` (run by a manual CI job on macOS, Windows and Linux) installs the
   newest release over a throwaway copy that pretends to be an older version, using
   `WEATHER_UPDATE_PRETEND_VERSION` and `WEATHER_UPDATE_TARGET`.
+- For testing My location, `WEATHER_FAKE_POSITION=<lat>,<lon>` (or `denied`) stands in for the
+  location service, `WEATHER_LOCATE=weather` or `map` presses the button at start, and
+  `WEATHER_DEBUG=1` prints the service's answer. `WEATHER_REVERSE_URL` and `WEATHER_ADDRESS_URL`
+  replace the two lookup services.
 - `packaging/screenshots.sh` (run by a manual CI job) starts the System look with
   `WEATHER_PAGE=<page>` and `WEATHER_WINDOW_INFO=1` and captures its window on macOS and Windows.
 - Theme names describe the era they are inspired by. All artwork and sounds are original and drawn

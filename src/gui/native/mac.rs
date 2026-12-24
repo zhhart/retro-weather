@@ -616,6 +616,11 @@ define_class!(
             push("tb-fav", Ev::Click);
         }
 
+        #[unsafe(method(locateClicked:))]
+        fn locate_clicked(&self, _s: Option<&AnyObject>) {
+            push("tb-here", Ev::Click);
+        }
+
         #[unsafe(method(refreshClicked:))]
         fn refresh_clicked(&self, _s: Option<&AnyObject>) {
             push("tb-refresh", Ev::Click);
@@ -757,12 +762,19 @@ impl Delegate {
 }
 
 const TB_PLACES: &str = "wx.places";
+const TB_HERE: &str = "wx.here";
 const TB_FAV: &str = "wx.favorite";
 const TB_REFRESH: &str = "wx.refresh";
 const TB_SEARCH: &str = "wx.search";
 
 fn toolbar_ids() -> Retained<NSArray<NSString>> {
-    let own = [ns(TB_PLACES), ns(TB_FAV), ns(TB_REFRESH), ns(TB_SEARCH)];
+    let own = [
+        ns(TB_HERE),
+        ns(TB_PLACES),
+        ns(TB_FAV),
+        ns(TB_REFRESH),
+        ns(TB_SEARCH),
+    ];
     let mut v: Vec<&NSString> = unsafe {
         vec![
             NSToolbarToggleSidebarItemIdentifier,
@@ -2217,6 +2229,13 @@ fn build_menu(mtm: MainThreadMarker, del: &Delegate) {
     // View menu
     let mut view_items = vec![
         menu_item(mtm, "Refresh", Some(sel!(refreshClicked:)), "r", Some(del)),
+        menu_item(
+            mtm,
+            "My Location",
+            Some(sel!(locateClicked:)),
+            "l",
+            Some(del),
+        ),
         sep(),
     ];
     for (i, p) in Page::ALL.iter().enumerate() {
@@ -2318,6 +2337,15 @@ pub fn run(initial: Option<String>) -> Result<i32, String> {
         search.setAction(Some(sel!(fieldSubmitted:)));
     }
     search_item.setPreferredWidthForSearchField(240.0);
+    let here = toolbar_item(
+        mtm,
+        TB_HERE,
+        "My Location",
+        "location",
+        sel!(locateClicked:),
+        &del,
+    );
+    here.setToolTip(Some(&ns("My location (⌘L)")));
     let fav = toolbar_item(mtm, TB_FAV, "Favorite", "star", sel!(favClicked:), &del);
     let refresh = toolbar_item(
         mtm,
@@ -2336,6 +2364,7 @@ pub fn run(initial: Option<String>) -> Result<i32, String> {
     ITEMS.with(|m| {
         let mut m = m.borrow_mut();
         m.insert(TB_SEARCH.into(), Retained::into_super(search_item.clone()));
+        m.insert(TB_HERE.into(), here);
         m.insert(TB_FAV.into(), fav.clone());
         m.insert(TB_REFRESH.into(), refresh.clone());
         m.insert(TB_PLACES.into(), Retained::into_super(places.clone()));

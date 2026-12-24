@@ -1101,6 +1101,8 @@ pub enum Icon {
     Home,
     Gear,
     Pin,
+    /// Crosshair: "My location".
+    Locate,
     Refresh,
     Speaker,
 }
@@ -1153,6 +1155,14 @@ fn pixel_icon(cv: &mut Canvas, icon: Icon) {
             cv.disc(v(0.0, -0.14), 0.3, pal().red, true);
             cv.shade(pal().maroon, |p, _, _| p.x > 0.1);
             cv.disc(v(0.0, -0.14), 0.1, pal().white, false);
+        }
+        Icon::Locate => {
+            cv.disc(Vec2::ZERO, 0.34, pal().blue, true);
+            cv.disc(Vec2::ZERO, 0.22, pal().white, false);
+            cv.disc(Vec2::ZERO, 0.11, pal().blue, false);
+            for d in [v(1.0, 0.0), v(-1.0, 0.0), v(0.0, 1.0), v(0.0, -1.0)] {
+                cv.line(d * 0.3, d * 0.47, 0.09, pal().blue, false);
+            }
         }
         Icon::Refresh => {
             for i in 0..14 {
@@ -1379,6 +1389,19 @@ pub fn draw_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
                 }
             }
         }
+        Icon::Locate => {
+            let blue = if cast {
+                hex(0x9FD0FF)
+            } else if aero {
+                hex(0x2A7FD4)
+            } else {
+                hex(0x1F5FC4)
+            };
+            if cast {
+                crosshair(p, c, s, s * 0.11 + 2.5, INK);
+            }
+            crosshair(p, c, s, s * 0.11, blue);
+        }
         Icon::Refresh => {
             let col = if aero {
                 hex(0x2A7FD4)
@@ -1433,6 +1456,16 @@ pub fn draw_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
                 p.add(Shape::line(pts, st(1.5, fill)));
             }
         }
+    }
+}
+
+/// Ring with four ticks and a centre dot.
+fn crosshair(p: &Painter, c: Pos2, s: f32, w: f32, col: Color32) {
+    p.circle_stroke(c, s * 0.3, st(w, col));
+    p.circle_filled(c, s * 0.06 + w * 0.5, col);
+    for i in 0..4 {
+        let d = Vec2::angled(i as f32 * PI / 2.0);
+        p.line_segment([c + d * s * 0.3, c + d * s * 0.5], st(w, col));
     }
 }
 
@@ -1498,6 +1531,7 @@ fn flat_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
             p.circle_filled(c + Vec2::new(0.0, -0.12) * s, s * 0.3, red);
             p.circle_filled(c + Vec2::new(0.0, -0.12) * s, s * 0.11, Color32::WHITE);
         }
+        Icon::Locate => crosshair(p, c, s, s * 0.09, hex(0x007AFF)),
         Icon::Refresh => {
             let blue = hex(0x007AFF);
             let pts: Vec<Pos2> = (0..=20)

@@ -796,7 +796,7 @@ impl Dialog {
         let cur_name = current.map(|c| c.name.split(',').next().unwrap_or("").trim().to_string());
         let set_label = match &cur_name {
             Some(n) => format!("Make {n} my home"),
-            None => "Make current location my home".into(),
+            None => "Make this place my home".into(),
         };
         let sw = draw::text_width(&p, &set_label, 12.5, false) + 30.0;
         if draw::icon_button(
@@ -830,7 +830,7 @@ impl Dialog {
         let g2 = group(&p, g2r, "Favorite locations", th);
         let add_label = match &cur_name {
             Some(n) => format!("Add {n} to favorites"),
-            None => "Add current location to favorites".into(),
+            None => "Add this place to favorites".into(),
         };
         let aw = draw::text_width(&p, &add_label, 12.5, false) + 50.0;
         let already = current

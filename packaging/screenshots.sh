@@ -99,19 +99,23 @@ shot overview-dark-holiday dark front-yard Overview
 shot hourly-light light off Hourly
 shot map-dark dark off Map
 shot events-light light off "Natural Events"
-shot daily-dark dark off 16-Day
+shot daily-dark dark off Daily
 shot air-light light living-room "Air Quality"
 if [ "$OS" = mac ]; then
   shot settings-light light off Settings settings
 else
   shot settings-light light off Settings
 fi
+# "My location": first with a made-up position on the map, then whatever the
+# machine's own location service answers (the log says what that was).
+WEATHER_FAKE_POSITION=47.6205,-122.3493 WEATHER_LOCATE=map shot map-here light off Map
+WEATHER_DEBUG=1 WEATHER_LOCATE=weather shot locate-real light off Overview
 ls -l "$OUT"
 # SHOTS_BASE64=1 also prints every PNG into the log (for machines that can
 # read job logs but not download artifacts).
 if [ -n "${SHOTS_BASE64:-}" ]; then
   for f in "$OUT"/*.png; do
-    case "$f" in *-screen.png) continue ;; esac
+    case "$f" in locate-real-screen.png) ;; *-screen.png) continue ;; esac
     echo "BEGIN64 $(basename "$f")"
     base64 < "$f" | tr -d '\r\n' | fold -w 160
     echo

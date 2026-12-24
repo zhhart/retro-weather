@@ -6,12 +6,13 @@
 //! (each frame or from a timer) and deliver the notes it returns.
 
 use crate::events;
+use crate::locate::{self, Position};
 use crate::map;
 use crate::notify::{self, Note};
 use crate::settings::{self, Settings, Startup, LAST_PLACE};
 use crate::updates::Updater;
 use crate::views::Data;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use weather::api::Client;
@@ -21,6 +22,15 @@ use weather::location::{imperial_country, maybe_us, resolve_query, Location};
 /// Called from worker threads when a result is ready, so the front end can
 /// wake up (egui: request a repaint).
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// What "My location" was pressed for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum LocateFor {
+    /// Show the forecast for where the computer is.
+    Weather,
+    /// Move the map there.
+    Map,
+}
 
 pub enum Target {
     Query(String),
@@ -33,6 +43,10 @@ pub struct Update {
     pub data_changed: bool,
     pub events_changed: bool,
     pub error_changed: bool,
+    /// "My location" finished (found or not).
+    pub position_changed: bool,
+    /// The map should move to `Core::position`.
+    pub show_position: bool,
     /// Update check / download state changed.
     pub update_changed: bool,
     pub notes: Vec<Note>,
@@ -44,6 +58,7 @@ impl Update {
         self.data_changed
             || self.events_changed
             || self.error_changed
+            || self.position_changed
             || self.update_changed
             || !self.notes.is_empty()
     }
@@ -59,6 +74,9 @@ pub struct Core {
     pub query: String,
     pub data: Option<Data>,
     rx: Option<Receiver<Result<Data, String>>>,
+    /// Where the computer is, once "My location" has found it.
+    pub position: Option<Position>,
+    locating: Option<(Receiver<Result<Position, String>>, LocateFor)>,
     pub loading_since: Option<Instant>,
     pub last_fetch: Option<Instant>,
     pub error: Option<(String, Instant)>,
@@ -115,6 +133,8 @@ impl Core {
             query: String::new(),
             data: None,
             rx: None,
+            position: None,
+            locating: None,
             loading_since: None,
             last_fetch: None,
             error: None,
@@ -131,6 +151,12 @@ impl Core {
             self.fetch(Target::Query(q));
         } else if let Some(place) = self.settings.startup_place(&self.cfg) {
             self.go_to(&place);
+        }
+        // For screenshots: press "My location" at once.
+        match std::env::var("WEATHER_LOCATE").as_deref() {
+            Ok("weather") => self.locate(LocateFor::Weather),
+            Ok("map") => self.locate(LocateFor::Map),
+            _ => {}
         }
     }
 
@@ -234,6 +260,9 @@ impl Core {
         for f in &self.cfg.favorites {
             push(f.clone(), map::MarkerKind::Favorite);
         }
+        if let Some(p) = &self.position {
+            push(loc_to_fav(&p.place), map::MarkerKind::Here);
+        }
         out
     }
 
@@ -271,6 +300,57 @@ impl Core {
         self.loading_since.is_some()
     }
 
+    pub fn is_locating(&self) -> bool {
+        self.locating.is_some()
+    }
+
+    /// Find out where the computer is, then show its forecast or move the map
+    /// there (`Update::show_position`). Call on the main thread.
+    pub fn locate(&mut self, why: LocateFor) {
+        self.error = None;
+        if let Some((_, w)) = &mut self.locating {
+            // Already looking: just change what happens next.
+            *w = why;
+            return;
+        }
+        self.locating = Some((locate::find(&self.client, self.wake.clone()), why));
+    }
+
+    /// A position recent enough to move the map to without looking again.
+    pub fn recent_position(&self) -> Option<&Position> {
+        self.position
+            .as_ref()
+            .filter(|p| p.at.elapsed() < Duration::from_secs(5 * 60))
+    }
+
+    fn poll_position(&mut self, up: &mut Update) {
+        let Some((rx, why)) = &self.locating else {
+            return;
+        };
+        let why = *why;
+        let res = match rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("Your location could not be found.".into()),
+        };
+        self.locating = None;
+        up.position_changed = true;
+        match res {
+            Ok(p) => {
+                if p.estimate {
+                    self.say("Approximate, from your internet address".into());
+                }
+                let place = loc_to_fav(&p.place);
+                self.position = Some(p);
+                match why {
+                    LocateFor::Weather => self.go_to(&place),
+                    LocateFor::Map => up.show_position = true,
+                }
+            }
+            Err(e) => self.error = Some((e, Instant::now())),
+        }
+    }
+
     pub fn go_to(&mut self, f: &Favorite) {
         self.query = f.name.clone();
         self.fetch(Target::Loc(fav_to_loc(f)));
@@ -282,6 +362,10 @@ impl Core {
     }
 
     pub fn fetch(&mut self, target: Target) {
+        // Choosing another place meanwhile wins over "My location".
+        if matches!(self.locating, Some((_, LocateFor::Weather))) {
+            self.locating = None;
+        }
         let (tx, rx) = channel();
         let client = self.client.clone();
         let units = self.settings.units;
@@ -357,6 +441,7 @@ impl Core {
     /// notifications to show. Call this often (every frame or ~4 times a second).
     pub fn tick(&mut self) -> Update {
         let mut up = Update::default();
+        self.poll_position(&mut up);
         // Forecast
         if let Some(rx) = &self.rx {
             if let Ok(res) = rx.try_recv() {
