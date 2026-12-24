@@ -91,9 +91,12 @@ pub fn icon_strip(ui: &mut Ui, r: Rect, th: &Theme) {
             StrokeKind::Inside,
         );
     }
-    let w = r.width() / ICONS.len() as f32;
+    // A narrow strip leaves out the fog, so the labels fit.
+    let narrow = r.width() < 540.0;
+    let shown: Vec<_> = ICONS.iter().filter(|i| !narrow || i.0 != "Fog").collect();
+    let w = r.width() / shown.len() as f32;
     with_icons(th.icons, || {
-        for (i, (label, code, day)) in ICONS.iter().enumerate() {
+        for (i, (label, code, day)) in shown.iter().enumerate() {
             let x = r.left() + (i as f32 + 0.5) * w;
             icons::weather_icon(
                 &p,

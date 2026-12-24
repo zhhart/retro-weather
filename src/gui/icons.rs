@@ -2,11 +2,11 @@
 //! coordinates, centred on 0 and scaled by the icon size) and rendered by one
 //! of four renderers:
 //!
-//! * XP        – glossy gradients and highlights
-//! * Classic   – real pixel art: shapes rasterised onto a 16x16 or 32x32 grid
+//! * XP        - glossy gradients and highlights
+//! * Classic   - real pixel art: shapes rasterised onto a 16x16 or 32x32 grid
 //!   in the 16-colour VGA palette, black outlines, dithered shading
-//! * Broadcast – flat, saturated TV-graphics colours with thick dark outlines
-//! * Aero      – luminous glass: soft glows, drop shadows, big specular shines
+//! * Broadcast - flat, saturated TV-graphics colours with thick dark outlines
+//! * Aero      - luminous glass: soft glows, drop shadows, big specular shines
 
 use crate::theme::{hex, mix, rgba, IconSet, Style, Theme};
 use eframe::egui::{

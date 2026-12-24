@@ -1366,7 +1366,15 @@ impl Gui {
                 }),
                 Leaf::Image(img) => {
                     images.push(img);
-                    items.push(PItem::Image(r, img.id));
+                    // Keep the picture's shape: centered in its space, and
+                    // scaled down only when it doesn't fit.
+                    let size = img.size_pt() * s;
+                    let (rw, rh) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+                    let k = (rw / size.x).min(rh / size.y).min(1.0);
+                    let (w, h) = ((size.x * k).round() as i32, (size.y * k).round() as i32);
+                    let x = (r.left + r.right - w) / 2;
+                    let y = (r.top + r.bottom - h) / 2;
+                    items.push(PItem::Image(rect(x, y, x + w, y + h), img.id));
                 }
                 Leaf::Level { value } => {
                     let bh = px(6.0, s);
