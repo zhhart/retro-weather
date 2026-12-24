@@ -774,6 +774,8 @@ struct Gui {
     festive_label: gtk::Label,
     banner: adw::Banner,
     toasts: adw::ToastOverlay,
+    /// "Finding your location…", shown until the answer arrives.
+    locating: Option<adw::Toast>,
     scroller: gtk::ScrolledWindow,
     fixed: gtk::Fixed,
     rec: Reconciler<H>,
@@ -986,6 +988,11 @@ impl Gui {
         }
 
         // Status
+        if !self.shell.core.is_locating() {
+            if let Some(t) = self.locating.take() {
+                t.dismiss();
+            }
+        }
         match self.shell.status() {
             Some((msg, true)) => {
                 self.banner.set_title(&msg);
@@ -994,7 +1001,12 @@ impl Gui {
             Some((msg, false)) => {
                 self.banner.set_revealed(false);
                 if self.last_notice.as_deref() != Some(&msg) && !msg.starts_with("Loading") {
-                    self.toasts.add_toast(adw::Toast::new(&msg));
+                    let t = adw::Toast::new(&msg);
+                    if self.shell.core.is_locating() {
+                        t.set_timeout(0);
+                        self.locating = Some(t.clone());
+                    }
+                    self.toasts.add_toast(t);
                 }
                 self.last_notice = Some(msg);
             }
@@ -1375,6 +1387,7 @@ fn build(app: &adw::Application, initial: Option<String>) -> Rc<RefCell<Gui>> {
         festive_label,
         banner,
         toasts,
+        locating: None,
         scroller,
         fixed,
         rec: Reconciler::default(),
