@@ -106,16 +106,58 @@ if [ "$OS" = mac ]; then
 else
   shot settings-light light off Settings
 fi
+# The machine's own location service. macOS only asks for permission on behalf
+# of an app bundle, so one is made around the program. On Windows the
+# permission prompt is answered with Yes. Both need a throwaway machine.
+locate_real() {
+  local log="$OUT/locate-real.log" app="$OUT/Weather.app"
+  : > "$log"
+  if [ "$OS" = mac ]; then
+    mkdir -p "$app/Contents/MacOS"
+    cp "$EXE" "$app/Contents/MacOS/weather-gui"
+    sed "s/__VERSION__/0.0.0/g" "$(dirname "$0")/macos/Info.plist" > "$app/Contents/Info.plist"
+    codesign --force --sign - "$app"
+    open -n "$app" --stderr "$PWD/$log" --env WEATHER_DEBUG=1 --env WEATHER_LOCATE=weather
+    sleep 14
+    full_screen locate-real-asked-screen
+    sleep 55
+  else
+    WEATHER_DEBUG=1 WEATHER_LOCATE=weather "$EXE" > "$log" 2>&1 &
+    sleep 14
+    cat > "$OUT/click.ps1" <<'EOF'
+Add-Type -Namespace W -Name M -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, IntPtr e);
+'@
+[W.M]::SetCursorPos(360, 462) | Out-Null
+[W.M]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+[W.M]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+EOF
+    powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$OUT/click.ps1")"
+    rm -f "$OUT/click.ps1"
+    sleep 35
+  fi
+  full_screen locate-real-screen
+  if [ "$OS" = mac ]; then
+    pkill -f "$app/Contents/MacOS/weather-gui"
+    rm -rf "$app"
+  else
+    taskkill //F //IM "$(basename "$EXE" .exe).exe" > /dev/null 2>&1
+  fi
+  echo "== locate-real"
+  cat "$log"
+}
+
 # "My location": first with a made-up position on the map, then whatever the
 # machine's own location service answers (the log says what that was).
 WEATHER_FAKE_POSITION=47.6205,-122.3493 WEATHER_LOCATE=map shot map-here light off Map
-WEATHER_DEBUG=1 WEATHER_LOCATE=weather shot locate-real light off Overview
+locate_real
 ls -l "$OUT"
 # SHOTS_BASE64=1 also prints every PNG into the log (for machines that can
 # read job logs but not download artifacts).
 if [ -n "${SHOTS_BASE64:-}" ]; then
   for f in "$OUT"/*.png; do
-    case "$f" in locate-real-screen.png) ;; *-screen.png) continue ;; esac
+    case "$f" in */locate-real*) ;; *-screen.png) continue ;; esac
     echo "BEGIN64 $(basename "$f")"
     base64 < "$f" | tr -d '\r\n' | fold -w 160
     echo
