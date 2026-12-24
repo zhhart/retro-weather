@@ -128,8 +128,7 @@ impl Env {
                 fog = f32::max(fog, 0.35);
             }
         }
-        let k = if d.imperial { 1.609 } else { 1.0 };
-        let speed = (c.wind_speed_10m.unwrap_or(5.0) * k) as f32;
+        let speed = c.wind_speed_10m.map_or(8.0, |w| d.units.wind_to_kmh(w)) as f32;
         let dir = c.wind_direction_10m.unwrap_or(270.0) as f32;
         // Direction is where the wind comes from; blowing east moves right.
         let wind = -(dir.to_radians()).sin() * speed;
@@ -623,7 +622,7 @@ pub fn show(
     if let Some(d) = data {
         let place = d.loc.name.split(',').next().unwrap_or("").trim();
         let cond = util::wmo(d.f.current.weather_code).0;
-        let unit = if d.imperial { "F" } else { "C" };
+        let unit = d.units.temp_letter();
         let s = format!(
             "{place}  ·  {}  ·  {cond}, {}{unit}",
             views::local_clock(d, clock12, false),

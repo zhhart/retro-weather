@@ -41,6 +41,7 @@ pub struct Watcher {
 impl Watcher {
     pub fn check(&mut self, d: &Data, s: &Settings) -> Vec<Note> {
         let mut out = Vec::new();
+        let clock12 = s.clock12.unwrap_or(d.units.fahrenheit());
         let f = &d.f;
         let loc = format!("{:.2},{:.2}", d.loc.lat, d.loc.lon);
         let place = d
@@ -65,7 +66,7 @@ impl Watcher {
                     .ends
                     .as_ref()
                     .or(a.expires.as_ref())
-                    .map(|t| format!(" until {}", util::fmt_datetime(t, d.imperial)))
+                    .map(|t| format!(" until {}", util::fmt_datetime(t, clock12)))
                     .unwrap_or_default();
                 let severe = matches!(a.severity.as_deref(), Some("Severe" | "Extreme"));
                 out.push(Note {
@@ -99,7 +100,7 @@ impl Watcher {
                             .hourly
                             .time
                             .get(i)
-                            .map(|t| util::fmt_hour(t, d.imperial).trim().to_string())
+                            .map(|t| util::fmt_hour(t, clock12).trim().to_string())
                             .unwrap_or_default();
                         out.push(Note {
                             title: format!(
@@ -123,13 +124,7 @@ impl Watcher {
         }
 
         if s.notify_freeze && self.freeze_day.get(&loc) != Some(&today) {
-            let to_c = |v: f64| {
-                if d.imperial {
-                    (v - 32.0) * 5.0 / 9.0
-                } else {
-                    v
-                }
-            };
+            let to_c = |v: f64| d.units.celsius(v);
             let now_c = f.current.temperature_2m.map(to_c).unwrap_or(10.0);
             let start = f.hourly_start();
             let low = (start..start + 12)
@@ -141,7 +136,7 @@ impl Watcher {
                     body: format!(
                         "Low near {}{} in the next 12 hours. Protect plants, pets and pipes.",
                         views_temp(low),
-                        if d.imperial { "F" } else { "C" }
+                        d.units.temp_letter()
                     ),
                     severe: false,
                     is_alert: false,
@@ -1123,7 +1118,7 @@ mod tests {
                 lon: -97.74,
                 country_code: Some("US".into()),
             },
-            imperial: true,
+            units: weather::units::Units::IMPERIAL,
             f,
             aq: Err("n/a".into()),
             alerts: Some(Ok(alerts)),

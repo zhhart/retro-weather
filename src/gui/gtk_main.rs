@@ -28,6 +28,8 @@ mod mem;
 mod native;
 #[path = "notify.rs"]
 mod notify;
+#[path = "preview.rs"]
+mod preview;
 #[path = "scene.rs"]
 mod scene;
 #[path = "settings.rs"]

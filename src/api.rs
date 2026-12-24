@@ -8,6 +8,7 @@
 //! * NOAA / National Weather Service alerts API (US locations). Forecasts from
 //!   the same service are in the `nws` module.
 
+use crate::units::Units;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -153,7 +154,7 @@ impl Client {
     }
 
     /// Current conditions for several points in one request.
-    pub fn current_brief(&self, pts: &[(f64, f64)], imperial: bool) -> Result<Vec<Brief>, String> {
+    pub fn current_brief(&self, pts: &[(f64, f64)], units: Units) -> Result<Vec<Brief>, String> {
         if pts.is_empty() {
             return Ok(Vec::new());
         }
@@ -169,9 +170,8 @@ impl Client {
             ("current", "temperature_2m,weather_code,is_day".to_string()),
             ("timezone", "auto".to_string()),
         ];
-        if imperial {
-            q.push(("temperature_unit", "fahrenheit".into()));
-        }
+        let [temperature, ..] = units.query();
+        q.push(temperature);
         let text = self.get_text(
             &endpoint(
                 "WEATHER_FORECAST_URL",
@@ -257,7 +257,7 @@ impl Client {
         &self,
         lat: f64,
         lon: f64,
-        imperial: bool,
+        units: Units,
         days: u32,
     ) -> Result<(Forecast, String), String> {
         let mut q = vec![
@@ -288,13 +288,7 @@ impl Client {
                     .into(),
             ),
         ];
-        if imperial {
-            q.push(("temperature_unit", "fahrenheit".into()));
-            q.push(("wind_speed_unit", "mph".into()));
-            q.push(("precipitation_unit", "inch".into()));
-        } else {
-            q.push(("wind_speed_unit", "kmh".into()));
-        }
+        q.extend(units.query());
         let text = self.get_text(
             &endpoint(
                 "WEATHER_FORECAST_URL",
@@ -305,7 +299,7 @@ impl Client {
         )?;
         let mut f: Forecast =
             serde_json::from_str(&text).map_err(|e| format!("bad forecast response: {e}"))?;
-        // With imperial units visibility arrives in feet; the app works in
+        // With rain in inches visibility arrives in feet; the app works in
         // metres and converts for display.
         if f.current_units.get("visibility").map(String::as_str) == Some("ft") {
             f.current.visibility = f.current.visibility.map(|v| v * 0.3048);

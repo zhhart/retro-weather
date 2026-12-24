@@ -21,6 +21,7 @@ use weather::api::{Brief, Client, Source};
 use weather::config::Favorite;
 use weather::eonet::Event;
 use weather::location::Location;
+use weather::units::Units;
 
 const TILE: f32 = 256.0;
 /// Texture memory kept for the base map and the radar; the least recently
@@ -709,6 +710,7 @@ pub struct MapState {
     pub clock12: bool,
     play: Playback,
     tiles: Tiles,
+    /// Weather at the markers, in degrees Celsius.
     briefs: Vec<Option<Brief>>,
     brief_key: String,
     brief_at: Option<Instant>,
@@ -897,13 +899,7 @@ impl MapState {
         };
     }
 
-    fn update_briefs(
-        &mut self,
-        client: &Client,
-        markers: &[Marker],
-        imperial: bool,
-        ctx: &egui::Context,
-    ) {
+    fn update_briefs(&mut self, client: &Client, markers: &[Marker], ctx: &egui::Context) {
         if let Some(rx) = &self.brief_rx {
             if let Ok((key, b)) = rx.try_recv() {
                 if key == self.brief_key {
@@ -916,7 +912,6 @@ impl MapState {
             .iter()
             .map(|m| format!("{:.3},{:.3};", m.place.lat, m.place.lon))
             .collect::<String>()
-            + if imperial { "F" } else { "C" }
             + self.source.key();
         let stale = self
             .brief_at
@@ -936,7 +931,7 @@ impl MapState {
             let (tx, rx) = channel();
             let (client, ctx) = (client.clone(), ctx.clone());
             std::thread::spawn(move || {
-                let b = weather::nws::briefs(source, &client, &places, imperial);
+                let b = weather::nws::briefs(source, &client, &places, Units::METRIC);
                 let _ = tx.send((key, b));
                 ctx.request_repaint();
             });
@@ -953,12 +948,12 @@ impl MapState {
         markers: &[Marker],
         events: &[&Event],
         layers: &mut Layers,
-        imperial: bool,
+        units: Units,
     ) -> Option<Action> {
         let ctx = ui.ctx().clone();
         self.tiles.frame += 1;
         self.tiles.receive(&ctx);
-        self.update_briefs(client, markers, imperial, &ctx);
+        self.update_briefs(client, markers, &ctx);
         if !self.fitted {
             self.fit(rect, markers);
             self.fitted = true;
@@ -1095,7 +1090,7 @@ impl MapState {
                 ui.set_clip_rect(rect);
                 let op = ui.painter().with_clip_rect(rect);
                 if layers.events {
-                    if let Some(a) = self.event_markers(ui, &op, rect, th, events, imperial) {
+                    if let Some(a) = self.event_markers(ui, &op, rect, th, events, units) {
                         action = Some(a);
                     }
                 }
@@ -1111,7 +1106,10 @@ impl MapState {
                         &op,
                         positions[i],
                         &markers[i],
-                        briefs.get(i).copied().flatten(),
+                        briefs.get(i).copied().flatten().map(|b| Brief {
+                            temp: b.temp.map(|c| units.from_celsius(c)),
+                            ..b
+                        }),
                         th,
                         i,
                         self.here.is_some_and(|h| markers[i].is_here(h)),
@@ -1602,7 +1600,7 @@ impl MapState {
         rect: Rect,
         th: &Theme,
         events: &[&Event],
-        imperial: bool,
+        units: Units,
     ) -> Option<Action> {
         let size = if self.zoom < 4.0 {
             14.0
@@ -1672,7 +1670,7 @@ impl MapState {
                 e.category_name().to_string(),
                 crate::events::day(e.updated()),
             ];
-            if let Some(sz) = crate::events::size_text(e, imperial) {
+            if let Some(sz) = crate::events::size_text(e, units) {
                 sub.push(sz);
             }
             if !e.is_open() {

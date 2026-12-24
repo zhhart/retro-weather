@@ -5,5 +5,6 @@ pub mod config;
 pub mod eonet;
 pub mod location;
 pub mod nws;
+pub mod units;
 pub mod update;
 pub mod util;

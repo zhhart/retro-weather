@@ -11,6 +11,7 @@
 
 use crate::api::{at, Brief, Client, Current, Daily, Forecast, Hourly, Num, Source};
 use crate::location::{maybe_us, Location};
+use crate::units::Units;
 use crate::util::{civil_from_days, days_from_civil, now_unix};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -613,7 +614,7 @@ pub fn forecast(
     client: &Client,
     lat: f64,
     lon: f64,
-    imperial: bool,
+    units: Units,
     days: u32,
 ) -> Result<Forecast, Error> {
     let now = now_unix() as i64;
@@ -635,7 +636,7 @@ pub fn forecast(
         let t = temps_since(client, &p, p.zone.midnight(today));
         obs.get_or_insert_with(Obs::default).temps.extend(t);
     }
-    build(grid, &p, obs, lat, lon, imperial, days, now)
+    build(grid, &p, obs, lat, lon, units, days, now)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -645,7 +646,7 @@ fn build(
     obs: Option<Obs>,
     lat: f64,
     lon: f64,
-    imperial: bool,
+    units: Units,
     days: u32,
     now: i64,
 ) -> Result<Forecast, Error> {
@@ -674,10 +675,10 @@ fn build(
     let wx = weather_series(grid);
 
     // Units: the grid is metric; Open-Meteo gives metric snowfall in cm.
-    let temp = |v: Num| v.map(|c| if imperial { c * 1.8 + 32.0 } else { c });
-    let speed = |v: Num| v.map(|k| if imperial { k / 1.609344 } else { k });
-    let rain = |v: Num| v.map(|m| if imperial { m / 25.4 } else { m });
-    let snow_u = |v: Num| v.map(|m| if imperial { m / 25.4 } else { m / 10.0 });
+    let temp = |v: Num| v.map(|c| units.from_celsius(c));
+    let speed = |v: Num| v.map(|k| units.wind_from_kmh(k));
+    let rain = |v: Num| v.map(|m| units.rain_from_mm(m));
+    let snow_u = |v: Num| v.map(|m| units.snow_from_mm(m));
 
     let code_at = |t: i64| -> Num {
         let likely = pop.at(t).unwrap_or(0.0) >= POP_SHOWN;
@@ -872,12 +873,12 @@ fn build(
 }
 
 /// Current temperature and sky for a map marker.
-pub fn brief(client: &Client, lat: f64, lon: f64, imperial: bool) -> Option<Brief> {
+pub fn brief(client: &Client, lat: f64, lon: f64, units: Units) -> Option<Brief> {
     let now = now_unix() as i64;
     let p = point(client, lat, lon).ok()?;
     let o = observations(client, &p, now)?;
     Some(Brief {
-        temp: o.temp.map(|c| if imperial { c * 1.8 + 32.0 } else { c }),
+        temp: o.temp.map(|c| units.from_celsius(c)),
         code: o.code,
         is_day: daylight(lat, lon, p.zone.day(now), now),
     })
@@ -890,14 +891,14 @@ pub fn forecast_from(
     source: Source,
     client: &Client,
     loc: &Location,
-    imperial: bool,
+    units: Units,
     days: u32,
 ) -> Result<(Forecast, String), String> {
-    let open_meteo = || client.forecast(loc.lat, loc.lon, imperial, days);
+    let open_meteo = || client.forecast(loc.lat, loc.lon, units, days);
     if source != Source::Nws || !maybe_us(loc) {
         return open_meteo();
     }
-    match forecast(client, loc.lat, loc.lon, imperial, days) {
+    match forecast(client, loc.lat, loc.lon, units, days) {
         Ok(f) => {
             let json = serde_json::to_string(&f).map_err(|e| e.to_string())?;
             Ok((f, json))
@@ -919,7 +920,7 @@ pub fn briefs(
     source: Source,
     client: &Client,
     places: &[Location],
-    imperial: bool,
+    units: Units,
 ) -> Vec<Option<Brief>> {
     let mut out: Vec<Option<Brief>> = vec![None; places.len()];
     if source == Source::Nws {
@@ -933,7 +934,7 @@ pub fn briefs(
                     .iter()
                     .map(|i| {
                         let l = &places[*i];
-                        s.spawn(move || brief(client, l.lat, l.lon, imperial))
+                        s.spawn(move || brief(client, l.lat, l.lon, units))
                     })
                     .collect();
                 jobs.into_iter().map(|j| j.join().ok().flatten()).collect()
@@ -948,7 +949,7 @@ pub fn briefs(
         .iter()
         .map(|i| (places[*i].lat, places[*i].lon))
         .collect();
-    if let Ok(b) = client.current_brief(&pts, imperial) {
+    if let Ok(b) = client.current_brief(&pts, units) {
         for (i, b) in rest.into_iter().zip(b) {
             out[i] = Some(b);
         }
@@ -1092,7 +1093,17 @@ mod tests {
 
     #[test]
     fn grid_becomes_a_forecast() {
-        let f = build(&grid(), &denver(), None, 39.74, -104.98, true, 7, t(NOW)).unwrap();
+        let f = build(
+            &grid(),
+            &denver(),
+            None,
+            39.74,
+            -104.98,
+            Units::IMPERIAL,
+            7,
+            t(NOW),
+        )
+        .unwrap();
         assert_eq!(f.current.time, "2026-12-23T09:30");
         assert_eq!(f.current.temperature_2m, Some(23.0));
         assert_eq!(f.current.is_day, Some(1.0));
@@ -1117,11 +1128,31 @@ mod tests {
         assert!((d.wind_speed_10m_max[0].unwrap() - 10.0).abs() < 1e-9);
         assert!((d.wind_direction_10m_dominant[0].unwrap() - 350.0).abs() < 1e-6);
         // Metric snowfall is in centimetres, as from Open-Meteo.
-        let m = build(&grid(), &denver(), None, 39.74, -104.98, false, 7, t(NOW)).unwrap();
+        let m = build(
+            &grid(),
+            &denver(),
+            None,
+            39.74,
+            -104.98,
+            Units::METRIC,
+            7,
+            t(NOW),
+        )
+        .unwrap();
         assert!((m.daily.snowfall_sum[1].unwrap() - 25.4).abs() < 1e-9);
         // An expired grid is an error, not an empty forecast.
         let late = t("2027-01-05T00:00:00Z");
-        assert!(build(&grid(), &denver(), None, 39.74, -104.98, true, 7, late).is_err());
+        assert!(build(
+            &grid(),
+            &denver(),
+            None,
+            39.74,
+            -104.98,
+            Units::IMPERIAL,
+            7,
+            late
+        )
+        .is_err());
     }
 
     #[test]
@@ -1149,7 +1180,17 @@ mod tests {
         assert_eq!((o.code, o.cover), (Some(71.0), Some(100.0)));
         assert_eq!((o.pressure, o.visibility), (Some(1013.0), Some(1609.0)));
         assert_eq!(o.temps.len(), 2);
-        let f = build(&grid(), &denver(), Some(o), 39.7, -105.0, false, 7, t(NOW)).unwrap();
+        let f = build(
+            &grid(),
+            &denver(),
+            Some(o),
+            39.7,
+            -105.0,
+            Units::METRIC,
+            7,
+            t(NOW),
+        )
+        .unwrap();
         assert_eq!(f.station.as_deref(), Some("Test (KTST)"));
         assert_eq!(f.current.temperature_2m, Some(-2.0));
         assert_eq!(f.current.wind_gusts_10m, None);

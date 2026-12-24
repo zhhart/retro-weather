@@ -10,13 +10,14 @@ use crate::app_core::{self, LocateFor};
 use crate::draw::{self, text, Btn, Caption, Icon};
 use crate::theme::{hex, mix, rgba, Theme};
 use crate::views::{self, Tab};
-use crate::{balloon, glossary, places_menu, theme_menu, welcome, App};
+use crate::{balloon, glossary, places_menu, welcome, App};
 use eframe::egui::{
     self, Align2, Color32, Id, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
     ViewportCommand,
 };
 use std::f32::consts::PI;
 use weather::api::at;
+use weather::units::Units;
 use weather::util;
 
 const SIDEBAR_W: f32 = 232.0;
@@ -580,7 +581,6 @@ fn header_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, header: Rect, th: &T
     }
     if hresp.clicked() {
         app.places_menu = !app.places_menu;
-        app.theme_menu = false;
     }
     glossary_zone_hint(heading);
 
@@ -649,34 +649,14 @@ fn header_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, header: Rect, th: &T
                 app.core.toggle_favorite();
             }
             lx = r2.right() + 12.0;
-            let (rf, r3) = link(ui, p, Pos2::new(lx, ly), "Refresh", 11.5, true);
+            let (rf, _) = link(ui, p, Pos2::new(lx, ly), "Refresh", 11.5, true);
             if rf {
-                app.core.refresh();
-            }
-            lx = r3.right() + 12.0;
-            let imp = app
-                .core
-                .settings
-                .units
-                .unwrap_or_else(|| app.core.data.as_ref().map(|d| d.imperial).unwrap_or(false));
-            let (u, _) = link(
-                ui,
-                p,
-                Pos2::new(lx, ly),
-                if imp { "Show °C" } else { "Show °F" },
-                11.5,
-                true,
-            );
-            if u {
-                app.core.settings.units = Some(!imp);
-                app.core.settings.store(&mut app.core.cfg);
-                app.core.save_cfg();
                 app.core.refresh();
             }
         }
     }
 
-    // Right side, inside the swoosh: settings and theme links.
+    // Right side, inside the swoosh: the settings link.
     let rx = header.right() - 280.0;
     let prefs = if app.mac_platform {
         "Customize (Preferences)"
@@ -686,31 +666,20 @@ fn header_ui(app: &mut App, ui: &mut Ui, p: &egui::Painter, header: Rect, th: &T
     let (c, _) = link(
         ui,
         p,
-        Pos2::new(rx, header.top() + 50.0),
+        Pos2::new(rx, header.top() + 60.0),
         prefs,
         15.0,
         false,
     );
     if c {
         let cfg = app.core.cfg.clone();
-        app.dialog.open_with(&app.core.settings, app.theme, &cfg, 0);
+        app.dialog.open_with(
+            &app.core.settings,
+            app.theme,
+            &cfg,
+            crate::settings::TAB_GENERAL,
+        );
         app.places_menu = false;
-        app.theme_menu = false;
-    }
-    let (t, tr2) = link(
-        ui,
-        p,
-        Pos2::new(rx, header.top() + 72.0),
-        &format!("Theme: {} ▾", app.th().name),
-        12.0,
-        false,
-    );
-    if t {
-        app.theme_menu = !app.theme_menu;
-        app.places_menu = false;
-    }
-    if app.theme_menu {
-        theme_menu(app, &ctx, Pos2::new(tr2.left(), tr2.bottom() + 4.0), tr2);
     }
     if app.places_menu {
         places_menu(
@@ -852,9 +821,8 @@ fn overview(app: &mut App, ui: &mut Ui, main: Rect, th: &Theme, clock12: bool) {
     let p = ui.painter_at(main);
     let f = &d.f;
     let c = &f.current;
-    let imp = d.imperial;
-    let unit = if imp { "F" } else { "C" };
-    let wunit = if imp { "mph" } else { "km/h" };
+    let units = d.units;
+    let unit = units.temp_letter();
     let is_day = c.is_day.unwrap_or(1.0) > 0.5;
     let gap = 14.0;
     let left_w = (main.width() * 0.6).floor();
@@ -958,7 +926,7 @@ fn overview(app: &mut App, ui: &mut Ui, main: Rect, th: &Theme, clock12: bool) {
     );
     glossary::zone(wr, "wind");
     let cc = Pos2::new(dx + 70.0, left.top() + 158.0);
-    compass(&p, cc, 52.0, c.wind_speed_10m, c.wind_direction_10m, wunit);
+    compass(&p, cc, 52.0, c.wind_speed_10m, c.wind_direction_10m, units);
     glossary::zone(Rect::from_center_size(cc, Vec2::splat(110.0)), "wind");
 
     let (details, dr) = link(
@@ -1216,7 +1184,7 @@ fn overview(app: &mut App, ui: &mut Ui, main: Rect, th: &Theme, clock12: bool) {
 
 /// Circular wind compass: blue ring, N/E/S/W, speed in the middle and a red
 /// marker on the side the wind comes from.
-fn compass(p: &egui::Painter, c: Pos2, r: f32, speed: Option<f64>, dir: Option<f64>, unit: &str) {
+fn compass(p: &egui::Painter, c: Pos2, r: f32, speed: Option<f64>, dir: Option<f64>, units: Units) {
     p.circle_stroke(c, r + 6.0, Stroke::new(1.0_f32, hex(0xB0BDD0)));
     for (i, l) in ["N", "E", "S", "W"].iter().enumerate() {
         let a = -PI / 2.0 + i as f32 * PI / 2.0;
@@ -1264,7 +1232,7 @@ fn compass(p: &egui::Painter, c: Pos2, r: f32, speed: Option<f64>, dir: Option<f
     }
     p.circle_filled(c, r - 22.0, Color32::WHITE);
     let s = speed
-        .map(|s| format!("{s:.0}"))
+        .map(|s| units.wind_number(s))
         .unwrap_or_else(|| "--".into());
     text(
         p,
@@ -1280,7 +1248,7 @@ fn compass(p: &egui::Painter, c: Pos2, r: f32, speed: Option<f64>, dir: Option<f
         p,
         c + Vec2::new(0.0, 11.0),
         Align2::CENTER_CENTER,
-        unit,
+        units.wind_label(),
         11.0,
         DEEP,
         false,
@@ -1316,7 +1284,7 @@ fn forecast_columns(
         return;
     };
     let f = &d.f;
-    let imp = d.imperial;
+    let units = d.units;
     let side_w = 24.0;
     let cols = Rect::from_min_max(
         area.min,
@@ -1367,7 +1335,7 @@ fn forecast_columns(
             lines.push((
                 "Wind:",
                 at(&f.hourly.wind_speed_10m, i)
-                    .map(|v| format!("{v:.0}{}", if imp { " mph" } else { " km/h" }))
+                    .map(|v| units.wind_text(v))
                     .unwrap_or("--".into()),
                 "wind",
             ));
@@ -1554,7 +1522,7 @@ fn gold_panel(app: &mut App, ui: &mut Ui, p: &egui::Painter, r: Rect, clock12: b
     let f = &d.f;
     let c = &f.current;
     let di = f.today_index();
-    let imp = d.imperial;
+    let units = d.units;
     p.rect_filled(
         r.translate(Vec2::new(0.0, 2.0)),
         draw::cr(4.0),
@@ -1610,34 +1578,18 @@ fn gold_panel(app: &mut App, ui: &mut Ui, p: &egui::Painter, r: Rect, clock12: b
         0 => vec![
             (
                 "Dew point",
-                format!(
-                    "{}{}",
-                    fmt_temp(c.dew_point_2m),
-                    if imp { "F" } else { "C" }
-                ),
+                format!("{}{}", fmt_temp(c.dew_point_2m), units.temp_letter()),
             ),
             (
                 "Pressure",
                 c.pressure_msl
-                    .map(|v| {
-                        if imp {
-                            format!("{:.2} inHg", v * 0.02953)
-                        } else {
-                            format!("{v:.0} hPa")
-                        }
-                    })
+                    .map(|v| units.pressure_text(v))
                     .unwrap_or("--".into()),
             ),
             (
                 "Visibility",
                 c.visibility
-                    .map(|v| {
-                        if imp {
-                            format!("{:.1} mi", v / 1609.344)
-                        } else {
-                            format!("{:.1} km", v / 1000.0)
-                        }
-                    })
+                    .map(|v| units.visibility_text(v))
                     .unwrap_or("--".into()),
             ),
             (
@@ -1649,7 +1601,7 @@ fn gold_panel(app: &mut App, ui: &mut Ui, p: &egui::Painter, r: Rect, clock12: b
             (
                 "Gusts",
                 c.wind_gusts_10m
-                    .map(|v| format!("{v:.0} {}", if imp { "mph" } else { "km/h" }))
+                    .map(|v| units.wind_text(v))
                     .unwrap_or("--".into()),
             ),
             (
@@ -1660,11 +1612,7 @@ fn gold_panel(app: &mut App, ui: &mut Ui, p: &egui::Painter, r: Rect, clock12: b
                         .map(|v| format!("{v:.0}%"))
                         .unwrap_or("--".into()),
                     at(&f.daily.precipitation_sum, di)
-                        .map(|v| if imp {
-                            format!("{v:.2} in")
-                        } else {
-                            format!("{v:.1} mm")
-                        })
+                        .map(|v| units.rain_text(v))
                         .unwrap_or("--".into())
                 ),
             ),

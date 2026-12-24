@@ -10,7 +10,8 @@ use crate::glossary;
 use crate::icons;
 use crate::map::{self, MapCmd};
 use crate::notify::Note;
-use crate::settings::{self, Appearance, Delivery, Startup, SCENES};
+use crate::preview;
+use crate::settings::{self, Appearance, Delivery, Startup, REFRESH, SCENES};
 use crate::theme::{self, Theme};
 use crate::updates::UpdateMode;
 use crate::views;
@@ -21,6 +22,7 @@ use std::rc::Rc;
 use std::time::Instant;
 use weather::api::{at, Source};
 use weather::eonet::{self, CATEGORIES};
+use weather::units::{self, Units};
 use weather::util;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -201,7 +203,12 @@ pub struct Shell {
     daily_sel: Option<usize>,
     alert_sel: usize,
     places: Vec<settings_place::Place>,
-    retro: Vec<(&'static str, &'static str)>,
+    /// Themes of the retro look.
+    retro: Vec<Theme>,
+    /// Theme shown in the preview: 0 is this look, then `retro`.
+    theme_pick: usize,
+    preview: Option<(u64, Image)>,
+    preview_surface: Surface,
     started: Instant,
     last_minute: i64,
     data_stamp: u64,
@@ -215,14 +222,6 @@ mod settings_place {
     }
 }
 
-const REFRESH: [(u32, &str); 6] = [
-    (0, "Off"),
-    (5, "Every 5 minutes"),
-    (10, "Every 10 minutes"),
-    (15, "Every 15 minutes"),
-    (30, "Every 30 minutes"),
-    (60, "Every hour"),
-];
 const RADII: [u32; 6] = [160, 400, 800, 1600, 3200, 8000];
 const NOTIFY_RADII: [u32; 5] = [50, 100, 160, 400, 800];
 const EVENT_REFRESH: [u32; 5] = [10, 15, 30, 60, 120];
@@ -241,11 +240,8 @@ impl Shell {
         let mut map = map::MapState::new();
         map.native_controls = true;
         let look = Look::default();
-        let mut retro: Vec<(&'static str, &'static str)> = theme::for_platform(mac)
-            .into_iter()
-            .map(|t| (t.id, t.name))
-            .collect();
-        retro.retain(|t| t.0 != theme::SYSTEM);
+        let mut retro = theme::for_platform(mac);
+        retro.retain(|t| t.id != theme::SYSTEM);
         Shell {
             th: Rc::new(theme::system(look.dark, look.accent)),
             core,
@@ -265,6 +261,9 @@ impl Shell {
             alert_sel: 0,
             places: Vec::new(),
             retro,
+            theme_pick: 0,
+            preview: None,
+            preview_surface: Surface::new(),
             started: Instant::now(),
             last_minute: 0,
             data_stamp: 0,
@@ -284,8 +283,8 @@ impl Shell {
         true
     }
 
-    fn imperial(&self) -> bool {
-        self.core.imperial()
+    fn units(&self) -> Units {
+        self.core.units()
     }
 
     fn tip(&self, key: &str) -> Option<String> {
@@ -555,7 +554,7 @@ impl Shell {
             CanvasId::Map => {
                 let markers = self.core.map_markers();
                 let client = self.core.client.clone();
-                let imperial = self.core.imperial();
+                let units = self.core.units();
                 let settings = &self.core.settings;
                 let evs: Vec<&eonet::Event> = if settings.map_events {
                     self.core
@@ -590,7 +589,7 @@ impl Shell {
                 map.here = here;
                 let status = map.radar_status();
                 let img = self.map_surface.render(size, scale, None, |ui, r| {
-                    action = map.show(ui, r, &th, &client, &markers, &evs, &mut layers, imperial);
+                    action = map.show(ui, r, &th, &client, &markers, &evs, &mut layers, units);
                 });
                 drop(evs);
                 if self.map.radar_status() != status {
@@ -757,7 +756,7 @@ impl Shell {
         let d = self.core.data.as_ref().expect("data");
         let clock12 = self.core.clock12();
         let c = &d.f.current;
-        let imp = d.imperial;
+        let units = d.units;
         let ti = d.f.today_index();
         let day = &d.f.daily;
         let cond = util::wmo(c.weather_code).0;
@@ -772,34 +771,28 @@ impl Shell {
             age((util::now_unix() - d.fetched_unix).max(0.0)),
             d.f.credit()
         );
-        let temp = format!(
-            "{}{}",
-            views::temp(c.temperature_2m),
-            if imp { "F" } else { "C" }
-        );
+        let temp = format!("{}{}", views::temp(c.temperature_2m), units.temp_letter());
         let feels = format!(
             "Feels like {}   ·   High {hi}   Low {lo}",
             views::temp(c.apparent_temperature)
         );
 
         // Stats
-        let wind = views::wind(c.wind_speed_10m, c.wind_direction_10m, imp);
+        let wind = views::wind(c.wind_speed_10m, c.wind_direction_10m, units);
         let gusts = c
             .wind_gusts_10m
-            .map(|g| format!("{g:.0} {}", views::w_unit(imp)))
+            .map(|g| units.wind_text(g))
             .unwrap_or_else(|| "--".into());
         let hum = views::pct(c.relative_humidity_2m);
         let dew = views::temp(c.dew_point_2m);
-        let pres = match c.pressure_msl {
-            Some(p) if imp => format!("{:.2} inHg", p * 0.02953),
-            Some(p) => format!("{p:.0} hPa"),
-            None => "--".into(),
-        };
-        let vis = match c.visibility {
-            Some(v) if imp => format!("{:.1} mi", v / 1609.34),
-            Some(v) => format!("{:.1} km", v / 1000.0),
-            None => "--".into(),
-        };
+        let pres = c
+            .pressure_msl
+            .map(|p| units.pressure_text(p))
+            .unwrap_or_else(|| "--".into());
+        let vis = c
+            .visibility
+            .map(|v| units.visibility_text(v))
+            .unwrap_or_else(|| "--".into());
         let uv = c
             .uv_index
             .map(|u| format!("{u:.0} {}", util::uv_category(u)))
@@ -819,7 +812,7 @@ impl Shell {
             .flatten()
             .map(|s| views::short_time(&s, clock12))
             .unwrap_or_else(|| "--".into());
-        let rain_today = views::precip(at(&day.precipitation_sum, ti), imp);
+        let rain_today = views::precip(at(&day.precipitation_sum, ti), units);
 
         // Next hours
         let h = &d.f.hourly;
@@ -878,7 +871,7 @@ impl Shell {
                         id.clone(),
                         e.title.clone(),
                         e.category.clone(),
-                        eonet::distance_text(e, lat, lon, imp),
+                        eonet::distance_text(e, lat, lon, units),
                     ))
                 })
                 .collect()
@@ -1039,6 +1032,7 @@ impl Shell {
             self.data_stamp,
             self.core.clock12(),
             self.look.dark,
+            self.core.units(),
             (self.scale * 100.0) as u32,
             extra,
         ))
@@ -1047,7 +1041,7 @@ impl Shell {
     fn hourly(&mut self) -> Vec<Node> {
         let d = self.core.data.as_ref().expect("data");
         let clock12 = self.core.clock12();
-        let imp = d.imperial;
+        let units = d.units;
         let f = &d.f;
         let h = &f.hourly;
         let start = f.hourly_start();
@@ -1069,8 +1063,12 @@ impl Shell {
                         views::temp(at(&h.temperature_2m, i)),
                         views::temp(at(&h.apparent_temperature, i)),
                         views::pct(at(&h.precipitation_probability, i)),
-                        views::precip(at(&h.precipitation, i), imp),
-                        views::wind(at(&h.wind_speed_10m, i), at(&h.wind_direction_10m, i), imp),
+                        views::precip(at(&h.precipitation, i), units),
+                        views::wind(
+                            at(&h.wind_speed_10m, i),
+                            at(&h.wind_direction_10m, i),
+                            units,
+                        ),
                         views::pct(at(&h.relative_humidity_2m, i)),
                         at(&h.uv_index, i)
                             .map(|u| format!("{u:.0}"))
@@ -1117,7 +1115,7 @@ impl Shell {
     fn daily(&mut self) -> Vec<Node> {
         let d = self.core.data.as_ref().expect("data");
         let clock12 = self.core.clock12();
-        let imp = d.imperial;
+        let units = d.units;
         let day = &d.f.daily;
         let ti = d.f.today_index();
         let src: Vec<(Option<f64>, Vec<String>)> = (ti..day.time.len())
@@ -1141,11 +1139,11 @@ impl Shell {
                         views::temp(at(&day.temperature_2m_max, i)),
                         views::temp(at(&day.temperature_2m_min, i)),
                         views::pct(at(&day.precipitation_probability_max, i)),
-                        views::precip(at(&day.precipitation_sum, i), imp),
+                        views::precip(at(&day.precipitation_sum, i), units),
                         views::wind(
                             at(&day.wind_speed_10m_max, i),
                             at(&day.wind_direction_10m_dominant, i),
-                            imp,
+                            units,
                         ),
                         at(&day.uv_index_max, i)
                             .map(|u| format!("{u:.0}"))
@@ -1192,7 +1190,7 @@ impl Shell {
     fn day_detail(&self, i: usize) -> Node {
         let d = self.core.data.as_ref().expect("data");
         let day = &d.f.daily;
-        let imp = d.imperial;
+        let units = d.units;
         let name = day
             .time
             .get(i)
@@ -1204,7 +1202,7 @@ impl Shell {
             views::temp(at(&day.apparent_temperature_min, i))
         );
         let gusts = at(&day.wind_gusts_10m_max, i)
-            .map(|g| format!("{g:.0} {}", views::w_unit(imp)))
+            .map(|g| units.wind_text(g))
             .unwrap_or_else(|| "--".into());
         let daylight = at(&day.daylight_duration, i)
             .map(util::fmt_duration)
@@ -1213,8 +1211,7 @@ impl Shell {
             .map(|h| format!("{h:.0} h"))
             .unwrap_or_else(|| "--".into());
         let snow = match at(&day.snowfall_sum, i) {
-            Some(s) if s > 0.0 && imp => format!("{s:.1} in"),
-            Some(s) if s > 0.0 => format!("{s:.1} cm"),
+            Some(s) if s > 0.0 => units.snow_text(s),
             _ => "None".into(),
         };
         panel(
@@ -1482,7 +1479,7 @@ impl Shell {
 
     fn events_page(&mut self) -> Vec<Node> {
         let here = self.core.here();
-        let imp = self.imperial();
+        let units = self.units();
         let clock12 = self.core.clock12();
         let settings = self.core.settings.clone();
         let vis = self.core.events.visible(&settings, here.as_ref());
@@ -1506,7 +1503,7 @@ impl Shell {
         let cat_sel = if shown.len() == 1 { shown[0] + 1 } else { 0 };
         let radius_items: Vec<String> = RADII
             .iter()
-            .map(|r| format!("Within {}", events::radius_text(*r, imp)))
+            .map(|r| format!("Within {}", events::radius_text(*r, units)))
             .collect();
         let radius_sel = RADII
             .iter()
@@ -1581,7 +1578,7 @@ impl Shell {
                         e,
                         here.as_ref().map(|h| h.lat).unwrap_or(0.0),
                         here.as_ref().map(|h| h.lon).unwrap_or(0.0),
-                        imp,
+                        units,
                     )
                 },
                 events::day(e.updated()),
@@ -1636,12 +1633,12 @@ impl Shell {
                 meta.push(format!("since {}", events::day(s)));
             }
             if let Some((v, u)) = e.magnitude() {
-                meta.push(eonet::magnitude_text(v, u, imp));
+                meta.push(eonet::magnitude_text(v, u, units));
             }
             if let Some(h) = &here {
                 meta.push(format!(
                     "{} from {}",
-                    eonet::distance_text(e, h.lat, h.lon, imp),
+                    eonet::distance_text(e, h.lat, h.lon, units),
                     h.name.split(',').next().unwrap_or("")
                 ));
             }
@@ -1697,12 +1694,12 @@ impl Shell {
 
     pub fn settings_page(&mut self) -> Vec<Node> {
         let s = self.core.settings.clone();
-        let imp = self.imperial();
+        let units = self.units();
         let season = crate::app_core::holiday_season();
 
         // Appearance
         let mut themes: Vec<String> = vec!["System (native look)".into()];
-        themes.extend(self.retro.iter().map(|t| t.1.to_string()));
+        themes.extend(self.retro.iter().map(|t| t.name.to_string()));
         let appearance = Appearance::ALL
             .iter()
             .position(|a| *a == s.appearance)
@@ -1712,7 +1709,12 @@ impl Shell {
             .position(|x| x.0 == s.holiday_scene)
             .unwrap_or(0);
         let mut look_rows = vec![
-            self.setting_row("Theme", choice_enabled("set-theme", themes, 0, true), None),
+            self.setting_row(
+                "Theme",
+                choice_enabled("set-theme", themes, self.theme_pick, true),
+                None,
+            ),
+            self.theme_preview(),
             self.setting_row(
                 "Appearance",
                 choice(
@@ -1743,11 +1745,6 @@ impl Shell {
         ));
 
         // Units and time
-        let units = match s.units {
-            None => 0,
-            Some(true) => 1,
-            Some(false) => 2,
-        };
         let clock = match s.clock12 {
             None => 0,
             Some(true) => 1,
@@ -1757,20 +1754,22 @@ impl Shell {
             .iter()
             .position(|r| r.0 == s.refresh_mins)
             .unwrap_or(3);
-        let unit_rows = vec![
-            self.setting_row(
-                "Units",
-                choice(
-                    "set-units",
-                    &[
-                        "Automatic (by country)",
-                        "Imperial (°F, mph, in)",
-                        "Metric (°C, km/h, mm)",
-                    ],
-                    units,
-                ),
+        let labels = settings::quick_unit_labels(s.units, self.core.auto_units());
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let mut unit_rows = vec![self.setting_row(
+            "Quick select",
+            choice("set-units", &labels, settings::quick_units(s.units)),
+            None,
+        )];
+        for (k, kind) in units::KINDS.iter().enumerate() {
+            let items: Vec<&str> = kind.choices.iter().map(|c| c.1).collect();
+            unit_rows.push(self.setting_row(
+                kind.title,
+                choice(&format!("set-unit:{k}"), &items, units.get(k)),
                 None,
-            ),
+            ));
+        }
+        let time_rows = vec![
             self.setting_row(
                 "Clock",
                 choice("set-clock", &["Automatic", "12-hour", "24-hour"], clock),
@@ -1901,7 +1900,7 @@ impl Shell {
                         "set-ev-km",
                         NOTIFY_RADII
                             .iter()
-                            .map(|r| format!("Within {}", events::radius_text(*r, imp)))
+                            .map(|r| format!("Within {}", events::radius_text(*r, units)))
                             .collect(),
                         nr,
                         s.events_notify,
@@ -2044,7 +2043,8 @@ impl Shell {
             out.push(text("Settings", TextStyle::Title));
         }
         out.push(self.section("Appearance", look_rows));
-        out.push(self.section("Units and time", unit_rows));
+        out.push(self.section("Units of measurement", unit_rows));
+        out.push(self.section("Time and forecast", time_rows));
         out.push(self.section("Notifications", note_rows));
         out.push(self.section("Natural events", ev_rows));
         out.push(self.section("Places", place_rows));
@@ -2057,6 +2057,73 @@ impl Shell {
 
     fn save(&mut self) {
         self.core.save_settings();
+    }
+
+    /// Show everything in the units now chosen.
+    fn units_changed(&mut self) {
+        self.core.apply_units();
+        self.map_surface.invalidate();
+        self.scene.invalidate();
+        self.chart.invalidate();
+    }
+
+    /// Picture and description of the theme picked in the list, with the
+    /// button that switches to it.
+    fn theme_preview(&mut self) -> Node {
+        let picked = self
+            .theme_pick
+            .checked_sub(1)
+            .and_then(|i| self.retro.get(i));
+        let th = picked.unwrap_or(&self.th).clone();
+        let system = th.id == theme::SYSTEM;
+        let units = self.core.units();
+        let clock12 = self.core.clock12();
+        let w = (self.width - 80.0).clamp(420.0, 600.0).round();
+        let key = hash((
+            th.id,
+            self.look.dark,
+            format!("{:?}", self.look.accent),
+            units,
+            clock12,
+            w as u32,
+            (self.scale * 100.0) as u32,
+        ));
+        if self.preview.as_ref().map(|p| p.0) != Some(key) {
+            const WINDOW: f32 = 250.0;
+            const ICONS: f32 = 66.0;
+            let opts = preview::Options {
+                mac: self.mac,
+                units,
+                clock12,
+            };
+            let size = Vec2::new(w, WINDOW + ICONS + 26.0);
+            let img = self
+                .preview_surface
+                .render(size, self.scale, None, |ui, r| {
+                    let r = r.shrink2(Vec2::new(8.0, 6.0));
+                    let win = r.with_max_y(r.top() + WINDOW);
+                    preview::window(ui, win, &th, &opts);
+                    preview::icon_strip(ui, r.with_min_y(r.bottom() - ICONS), &th);
+                });
+            self.preview = Some((key, img));
+        }
+        let img = self.preview.as_ref().expect("just painted").1.clone();
+        let mut kids = vec![
+            image(img),
+            para(theme::describe(th.id), TextStyle::Body).fill(),
+        ];
+        kids.push(if system {
+            text("This is the look you are using now.", TextStyle::Caption)
+        } else {
+            row(
+                12.0,
+                vec![
+                    button_kind("use-theme", "Use this theme", BtnKind::Primary, true),
+                    text("The app restarts to change its look.", TextStyle::Caption),
+                ],
+            )
+        });
+        col(10.0, kids).fill()
     }
 
     /// Handle an event from a control. `key` is the control's key.
@@ -2302,13 +2369,18 @@ impl Shell {
             // ---- settings
             "set-theme" => {
                 if let Some(i) = sel(&ev) {
-                    if i > 0 {
-                        if let Some(t) = self.retro.get(i - 1) {
-                            self.core.cfg.theme = Some(t.0.to_string());
-                            self.core.save_cfg();
-                            return vec![Effect::Relaunch];
-                        }
-                    }
+                    self.theme_pick = i.min(self.retro.len());
+                }
+            }
+            "use-theme" => {
+                if let Some(t) = self
+                    .theme_pick
+                    .checked_sub(1)
+                    .and_then(|i| self.retro.get(i))
+                {
+                    self.core.cfg.theme = Some(t.id.to_string());
+                    self.core.save_cfg();
+                    return vec![Effect::Relaunch];
                 }
             }
             "set-appearance" => {
@@ -2328,16 +2400,23 @@ impl Shell {
             }
             "set-units" => {
                 if let Some(i) = sel(&ev) {
-                    let before = self.core.settings.units;
                     self.core.settings.units = match i {
-                        1 => Some(true),
-                        2 => Some(false),
-                        _ => None,
+                        0 => None,
+                        1 => Some(Units::IMPERIAL),
+                        2 => Some(Units::METRIC),
+                        _ => self.core.settings.units,
                     };
                     self.save();
-                    if before != self.core.settings.units && self.core.data.is_some() {
-                        self.core.refresh();
-                    }
+                    self.units_changed();
+                }
+            }
+            "set-unit" => {
+                if let (Some(i), Ok(k)) = (sel(&ev), arg.parse::<usize>()) {
+                    let mut u = self.core.units();
+                    u.set(k, i);
+                    self.core.settings.units = Some(u);
+                    self.save();
+                    self.units_changed();
                 }
             }
             "set-us-source" => {

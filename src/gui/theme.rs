@@ -79,6 +79,38 @@ pub fn group_label(group: &str) -> &'static str {
     }
 }
 
+/// One or two sentences about a theme: its era and what stands out.
+pub fn describe(id: &str) -> &'static str {
+    match id {
+        SYSTEM => "The app drawn with your computer's own windows, buttons and lists, in light or dark to match its settings.",
+        "xp-blue" => "The default look of the early 2000s (2001 to 2006): a bright blue title bar, rounded glossy buttons and a green Go button.",
+        "xp-olive" => "The quieter green color scheme of the early 2000s: olive title bar and panels with the same rounded, glossy buttons.",
+        "xp-silver" => "The cool gray color scheme of the early 2000s: a metallic title bar and lavender-gray panels.",
+        "aero-sky" => "The glass look of 2007 to 2012: see-through window frames, soft light gradients and glowing icons, tinted sky blue.",
+        "aero-twilight" => "The 2007 to 2012 glass look in a deep evening blue, with soft gradients and glowing icons.",
+        "aero-leaf" => "The 2007 to 2012 glass look in a fresh leaf green, with soft gradients and glowing icons.",
+        "w95-standard" => "The mid 1990s desktop: flat gray panels with chiseled edges, a navy title bar and 16-color pixel icons.",
+        "w95-teal" => "The mid 1990s desktop with the teal of its well-known background on the title bar, chiseled edges and pixel icons.",
+        "w95-desert" => "A mid 1990s color scheme with sand-colored panels under a teal title bar, chiseled edges and pixel icons.",
+        "w95-eggplant" => "A mid 1990s color scheme with gray-green panels under a deep purple title bar, chiseled edges and pixel icons.",
+        "w95-brick" => "A mid 1990s color scheme with a brick red title bar on warm gray, chiseled edges and pixel icons.",
+        "w95-rose" => "A mid 1990s color scheme in dusty rose and gray, with chiseled edges and pixel icons.",
+        "w95-spruce" => "A mid 1990s color scheme in dark spruce green, with chiseled edges and pixel icons.",
+        "cast-desktop" => "Modeled on desktop weather programs of 2006 to 2008: a navy sidebar, a big wind compass and a gold detail panel. This one has its own window layout.",
+        "cast-2000s" => "Cable TV local forecasts of the 2000s: deep blue glass, gold headings and a news ticker along the bottom.",
+        "cast-90s" => "Cable TV local forecasts of the 1990s: an indigo backdrop, orange headings, yellow shadowed lettering and a ticker.",
+        "holiday-house" => "A snowy front yard with lights on the house. Sky, snow and time of day follow the real weather. Available November 1 to January 31.",
+        "holiday-living" => "A living room with a lit tree, and the real weather outside the window. Available November 1 to January 31.",
+        "holiday-fireside" => "Stockings over a crackling fire, with the real weather outside the window. Available November 1 to January 31.",
+        "mac-platinum" => "The Mac desktop of 1997 to 2001: gray platinum panels, striped title bars and pixel icons.",
+        "mac-aqua" => "The Mac desktop of 2001 to 2005: pinstripes, blue gel buttons and candy-colored window controls.",
+        "mac-graphite" => "The gray version of the 2001 to 2005 Mac desktop: pinstripes and graphite gel buttons.",
+        "mac-leopard" => "The Mac desktop of 2007 to 2013: one smooth gray gradient across the title bar and toolbar.",
+        "mac-yosemite" => "The Mac desktop of 2014 to 2019: flat, light panels, thin lines and simple icons.",
+        _ => "",
+    }
+}
+
 #[derive(Clone)]
 pub struct Theme {
     pub id: &'static str,

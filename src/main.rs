@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use weather::api::{AirQuality, Alert, Client, Source};
 use weather::config::Config;
 use weather::location::{imperial_country, maybe_us, resolve_query, Location};
+use weather::units::Units;
 use weather::util;
 
 const HELP: &str = "\
@@ -38,7 +39,7 @@ VIEWS (default: current + 12 h hourly + 7-day + alerts):
         --limit <N>        With --events: show at most N events (default 40)
 
 OPTIONS:
-    -u, --units <SYSTEM>   metric | imperial (default: imperial for US, else metric)
+    -u, --units <SYSTEM>   metric | imperial (default: as set in the app, else by country)
     -m, --metric           Shortcut for --units metric
     -i, --imperial         Shortcut for --units imperial
         --source <NAME>    US forecasts from open-meteo (default) or nws, the
@@ -339,6 +340,19 @@ fn raw<T>(r: &Option<Result<(T, String), String>>) -> String {
     }
 }
 
+/// Units from the command line, else from the settings (which may mix them,
+/// as in the desktop app), else by the country of the place.
+fn chosen_units(o: &Opts, cfg: &Config, loc: Option<&Location>) -> Units {
+    match o.units.as_deref() {
+        Some(u) => Units::preset(u == "imperial"),
+        None => Units::from_config(cfg).unwrap_or_else(|| {
+            Units::preset(imperial_country(
+                loc.and_then(|l| l.country_code.as_deref()),
+            ))
+        }),
+    }
+}
+
 /// `weather events`: recent natural events from NASA EONET.
 fn events(
     client: &Client,
@@ -354,21 +368,18 @@ fn events(
     } else {
         resolve(client, o, cfg).ok()
     };
-    let imperial = match o.units.as_deref().or(cfg.units.as_deref()) {
-        Some(u) => u == "imperial",
-        None => imperial_country(loc.as_ref().and_then(|l| l.country_code.as_deref())),
-    };
+    let units = chosen_units(o, cfg, loc.as_ref());
     let ctx = Ctx {
         color,
         icons: false,
-        clock12: imperial,
-        imperial,
+        clock12: units.fahrenheit(),
+        units,
         width,
     };
     let feed = client.eonet_events()?;
     let radius_km = o
         .radius
-        .map(|r| if imperial { r * 1.609_344 } else { r })
+        .map(|r| if units.miles() { r * 1.609_344 } else { r })
         .unwrap_or(800.0);
     let mut list: Vec<(&eonet::Event, Option<f64>)> = feed
         .events
@@ -395,14 +406,14 @@ fn events(
     }
     let scope = match (&loc, o.near) {
         (Some(l), true) => {
-            let r = if imperial {
+            let r = if units.miles() {
                 radius_km / 1.609_344
             } else {
                 radius_km
             };
             format!(
                 "within {r:.0} {} of {}",
-                if imperial { "mi" } else { "km" },
+                if units.miles() { "mi" } else { "km" },
                 l.name
             )
         }
@@ -427,11 +438,11 @@ fn events(
         let status = if e.is_open() { "" } else { " (ended)" };
         let size = e
             .magnitude()
-            .map(|(v, u)| eonet::magnitude_text(v, u, imperial))
+            .map(|(v, u)| eonet::magnitude_text(v, u, units))
             .unwrap_or_default();
         let dist = loc
             .as_ref()
-            .map(|l| eonet::distance_text(e, l.lat, l.lon, imperial))
+            .map(|l| eonet::distance_text(e, l.lat, l.lon, units))
             .unwrap_or_default();
         println!(
             "  {}  {}  {}",
@@ -531,7 +542,7 @@ fn run() -> Result<(), String> {
             color,
             icons: false,
             clock12: false,
-            imperial: false,
+            units: Units::METRIC,
             width,
         };
         return search(&client, &ctx, q);
@@ -542,19 +553,16 @@ fn run() -> Result<(), String> {
     }
 
     let loc = resolve(&client, &o, &cfg)?;
-    let imperial = match o.units.as_deref().or(cfg.units.as_deref()) {
-        Some(u) => u == "imperial",
-        None => imperial_country(loc.country_code.as_deref()),
-    };
+    let units = chosen_units(&o, &cfg, Some(&loc));
     let clock12 = match o.clock.as_deref().or(cfg.clock.as_deref()) {
         Some(c) => c == "12",
-        None => imperial,
+        None => units.fahrenheit(),
     };
     let ctx = Ctx {
         color,
         icons: !o.no_icons,
         clock12,
-        imperial,
+        units,
         width,
     };
 
@@ -564,7 +572,7 @@ fn run() -> Result<(), String> {
         cfg.lon = Some(loc.lon);
         cfg.country_code = loc.country_code.clone();
         if o.units.is_some() {
-            cfg.units = o.units.clone();
+            Units::store(Some(units), &mut cfg);
         }
         if o.clock.is_some() {
             cfg.clock = o.clock.clone();
@@ -623,7 +631,7 @@ fn run() -> Result<(), String> {
     ) = std::thread::scope(|s| {
         let air = want_air.then(|| s.spawn(|| client.air_quality(loc.lat, loc.lon)));
         let alr = want_alerts.then(|| s.spawn(|| client.nws_alerts(loc.lat, loc.lon)));
-        let fc = weather::nws::forecast_from(source, &client, &loc, imperial, days);
+        let fc = weather::nws::forecast_from(source, &client, &loc, units, days);
         (fc, air.map(join), alr.map(join))
     });
     let (forecast, forecast_raw) = fc?;

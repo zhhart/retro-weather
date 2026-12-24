@@ -52,8 +52,9 @@ to a retro theme.
 
 ### Retro themes
 
-Choose a theme in Settings > Appearance > Theme (or with `--theme`); the app restarts in that
-theme. Pick "System (native look)" there to go back. `WEATHER_RETRO=1` starts the retro app
+Pick a theme in the Theme list in Settings > Appearance to see a preview of it, its weather icons
+and a short description, then press **Use this theme**; the app restarts in that theme (`--theme`
+works too). In the retro app, pick "System (native look)" in the same place to go back. `WEATHER_RETRO=1` starts the retro app
 regardless of the saved theme.
 
 ![XP Blue theme](screenshots/xp-blue-overview.png)
@@ -62,7 +63,12 @@ Every widget is hand-painted (gradients, glossy buttons, 3D bevels, vector weath
 look is the same on Windows, macOS and Linux. The window draws its own title bar and frame: drag the
 title bar to move it, double-click to maximise, and drag the edges to resize.
 
-**Themes** (Theme menu, top right, or Settings; your choice is remembered).
+**Themes** are chosen on the Appearance page of the settings (the gear button, top right). The list
+is grouped by style with a color sample for each theme. Below it are a description, a live preview of
+the window with sample weather, and the theme's weather icons. The app itself changes when you press
+Apply or OK, and your choice is remembered.
+
+![Theme list with preview](screenshots/settings-appearance.png)
 
 Windows and Linux:
 
@@ -97,8 +103,8 @@ navigation buttons (the selected one turns gold), a header with the location dro
 links, large current conditions with a wind compass, a "Choose your forecast" strip that pages
 through 3-day or 3-hour columns, a gold feature box (Right Now / Sun & Moon / Air Quality with
 Back and Next) and a Weather Alerts box. It shows the same data and settings as the other themes
-(including a Natural Events button in the sidebar), with no ads. Pick it from the Theme link in its header or with
-`--theme cast-desktop`.
+(including a Natural Events button in the sidebar), with no ads. Pick it in the settings ("Customize Desktop"
+in its header opens them) or with `--theme cast-desktop`.
 
 ![Weather Desktop 2007 theme](screenshots/desktop-2007-overview.png)
 
@@ -225,7 +231,15 @@ MP3, OGG Vorbis or FLAC files (first 15 seconds play) and set the volume. Previe
 freezing rain, watches vs warnings, and so on) for a plain-language explanation. Terms with an
 explanation have a dotted underline. Turn this off in Settings.
 
-**Settings** dialog (toolbar): units, clock format, US forecast source, auto refresh, theme, tooltips,
+**Units:** Settings has a quick select for Imperial, Metric or automatic by country, and separate
+choices for temperature (°F, °C), wind speed (mph, km/h, m/s, knots), air pressure (inHg, hPa, mmHg),
+rain and snow (inches, or mm and cm) and distance (miles, kilometers), so you can mix them. A choice
+applies to every place, the map, natural events and the `weather` command, and changes at once without
+a new download.
+
+![Units in the settings](screenshots/settings-general.png)
+
+**Settings** dialog (gear button): units, clock format, US forecast source, auto refresh, theme, tooltips,
 start-up location, favorites, notification rules and delivery, sounds, and natural events (categories, "near"
 distance, notifications, refresh interval: every 15, 30 (default), 60 or 120 minutes, separate
 from the forecast refresh; the last feed is cached on disk so the tab opens instantly). Everything is saved to the config file

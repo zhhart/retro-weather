@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use weather::api::Client;
 use weather::config::{Config, Favorite};
 use weather::location::{imperial_country, maybe_us, resolve_query, Location};
+use weather::units::Units;
 
 /// Called from worker threads when a result is ready, so the front end can
 /// wake up (egui: request a repaint).
@@ -169,7 +170,7 @@ impl Core {
     pub fn clock12(&self) -> bool {
         self.settings
             .clock12
-            .unwrap_or_else(|| self.data.as_ref().map(|d| d.imperial).unwrap_or(false))
+            .unwrap_or_else(|| self.units().fahrenheit())
     }
 
     pub fn current_fav(&self) -> Option<Favorite> {
@@ -289,17 +290,29 @@ impl Core {
         })
     }
 
-    /// Imperial units for views that may show before any forecast loads.
-    pub fn imperial(&self) -> bool {
-        self.settings
-            .units
-            .or(self.data.as_ref().map(|d| d.imperial))
-            .unwrap_or_else(|| {
-                self.cfg
-                    .home()
-                    .map(|h| imperial_country(h.country_code.as_deref()))
-                    .unwrap_or(false)
-            })
+    /// Units to show everything in: the user's choice, else by the country of
+    /// the place shown (or of home, before any forecast has loaded).
+    pub fn units(&self) -> Units {
+        self.settings.units.unwrap_or_else(|| self.auto_units())
+    }
+
+    /// Units that the automatic setting stands for right now.
+    pub fn auto_units(&self) -> Units {
+        let country = match &self.data {
+            Some(d) => d.loc.country_code.clone(),
+            None => self.cfg.home().and_then(|h| h.country_code),
+        };
+        Units::preset(imperial_country(country.as_deref()))
+    }
+
+    /// Bring the loaded forecast into the units chosen in the settings.
+    /// Nothing is downloaded, so this also works offline.
+    pub fn apply_units(&mut self) {
+        let to = self.units();
+        if let Some(d) = &mut self.data {
+            weather::units::convert(&mut d.f, d.units, to);
+            d.units = to;
+        }
     }
 
     pub fn is_loading(&self) -> bool {
@@ -393,13 +406,14 @@ impl Core {
                     }
                     Target::Loc(l) => l,
                 };
-                let imperial =
-                    units.unwrap_or_else(|| imperial_country(loc.country_code.as_deref()));
+                let units = units.unwrap_or_else(|| {
+                    Units::preset(imperial_country(loc.country_code.as_deref()))
+                });
                 let us = maybe_us(&loc);
                 let (fc, aq, al) = std::thread::scope(|s| {
                     let aq = s.spawn(|| client.air_quality(loc.lat, loc.lon));
                     let al = us.then(|| s.spawn(|| client.nws_alerts(loc.lat, loc.lon)));
-                    let fc = weather::nws::forecast_from(source, &client, &loc, imperial, 16);
+                    let fc = weather::nws::forecast_from(source, &client, &loc, units, 16);
                     let aq = aq.join().unwrap_or_else(|_| Err("worker failed".into()));
                     let al = al.map(|h| h.join().unwrap_or_else(|_| Err("worker failed".into())));
                     (fc, aq, al)
@@ -407,7 +421,7 @@ impl Core {
                 let (f, _) = fc?;
                 Ok(Data {
                     loc,
-                    imperial,
+                    units,
                     f,
                     aq: aq.map(|a| a.0),
                     alerts: al.map(|r| r.map(|a| a.0)),
@@ -466,8 +480,12 @@ impl Core {
                         if !self.locate_failed {
                             self.error = None;
                         }
-                        up.notes = self.watcher.check(&d, &self.settings);
                         self.data = Some(d);
+                        // The units may have been changed during the download.
+                        self.apply_units();
+                        if let Some(d) = &self.data {
+                            up.notes = self.watcher.check(d, &self.settings);
+                        }
                         up.data_changed = true;
                         if self.remember_place() {
                             let place = &self.cfg.extra[LAST_PLACE];
@@ -540,7 +558,7 @@ impl Core {
             }
         }
         let km = self.settings.events_notify_km as f64;
-        let imperial = self.imperial();
+        let units = self.units();
         let mut notes = Vec::new();
         for e in fresh {
             if !self.settings.event_shown(&e.category) {
@@ -555,7 +573,7 @@ impl Core {
                 let body = format!(
                     "{} ({} away)",
                     e.title,
-                    weather::eonet::distance_text(e, p.lat, p.lon, imperial)
+                    weather::eonet::distance_text(e, p.lat, p.lon, units)
                 );
                 notes.push(Note {
                     title: format!("New {} near {place}", singular(e.category_name())),

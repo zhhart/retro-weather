@@ -16,6 +16,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 use weather::api::Client;
 use weather::eonet::{self, Event, Feed, CATEGORIES};
+use weather::units::Units;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Sort {
@@ -105,9 +106,9 @@ pub fn glossary_key(category: &str) -> &'static str {
 }
 
 /// Short size text for an event ("115 mph winds", "12,000 acres").
-pub fn size_text(e: &Event, imperial: bool) -> Option<String> {
+pub fn size_text(e: &Event, units: Units) -> Option<String> {
     e.magnitude()
-        .map(|(v, u)| eonet::magnitude_text(v, u, imperial))
+        .map(|(v, u)| eonet::magnitude_text(v, u, units))
 }
 
 impl Events {
@@ -352,7 +353,7 @@ impl Events {
         th: &Theme,
         s: &mut Settings,
         here: Option<&Here>,
-        imperial: bool,
+        units: Units,
         clock12: bool,
         now: f64,
     ) -> Option<EvAction> {
@@ -366,7 +367,7 @@ impl Events {
         let search = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(190.0, 24.0));
         draw::text_field(ui, search, th, &mut self.search, "Search events");
         let mut x = search.right() + 14.0;
-        let radius_label = radius_text(s.events_radius_km, imperial);
+        let radius_label = radius_text(s.events_radius_km, units);
         match here {
             Some(h) => {
                 let place = h.name.split(',').next().unwrap_or("").trim();
@@ -534,9 +535,9 @@ impl Events {
                 }
             }
         } else {
-            self.list(ui, list, th, imperial, here);
+            self.list(ui, list, th, units, here);
         }
-        if let Some(a) = self.details(ui, det, th, here, imperial, clock12) {
+        if let Some(a) = self.details(ui, det, th, here, units, clock12) {
             action = Some(a);
         }
         action
@@ -637,7 +638,7 @@ impl Events {
         changed
     }
 
-    fn list(&mut self, ui: &mut Ui, r: Rect, th: &Theme, imperial: bool, here: Option<&Here>) {
+    fn list(&mut self, ui: &mut Ui, r: Rect, th: &Theme, units: Units, here: Option<&Here>) {
         let p = ui.painter_at(r);
         frame(&p, r, th);
         if self.view.is_empty() {
@@ -732,11 +733,11 @@ impl Events {
                         th.shadow,
                     );
                     let mut parts = vec![e.category_name().to_string(), day(e.updated())];
-                    if let Some(sz) = size_text(e, imperial) {
+                    if let Some(sz) = size_text(e, units) {
                         parts.push(sz);
                     }
                     if let Some(h) = here.filter(|_| dist[i].is_finite()) {
-                        parts.push(eonet::distance_text(e, h.lat, h.lon, imperial));
+                        parts.push(eonet::distance_text(e, h.lat, h.lon, units));
                     }
                     text(
                         p,
@@ -768,7 +769,7 @@ impl Events {
         r: Rect,
         th: &Theme,
         here: Option<&Here>,
-        imperial: bool,
+        units: Units,
         clock12: bool,
     ) -> Option<EvAction> {
         let p = ui.painter_at(r);
@@ -852,13 +853,13 @@ impl Events {
         if let Some(c) = &e.closed {
             rows.push(("Ended", day_time(c, clock12), Some("ev_ended")));
         }
-        if let Some(sz) = size_text(&e, imperial) {
+        if let Some(sz) = size_text(&e, units) {
             rows.push(("Size", sz, Some("ev_size")));
         }
         if let Some(h) = here {
             rows.push((
                 "Distance",
-                eonet::distance_text(&e, h.lat, h.lon, imperial),
+                eonet::distance_text(&e, h.lat, h.lon, units),
                 Some("ev_dist"),
             ));
         }
@@ -1004,8 +1005,8 @@ pub fn source_name(id: &str) -> String {
 }
 
 /// "500 mi" / "800 km" for a radius stored in km.
-pub fn radius_text(km: u32, imperial: bool) -> String {
-    if imperial {
+pub fn radius_text(km: u32, units: Units) -> String {
+    if units.miles() {
         let mi = (km as f64 / 1.609344 / 50.0).round() * 50.0;
         let mi = if km < 200 {
             (km as f64 / 1.609344 / 10.0).round() * 10.0
@@ -1135,10 +1136,10 @@ mod tests {
 
     #[test]
     fn radius_labels() {
-        assert_eq!(radius_text(160, true), "100 mi");
-        assert_eq!(radius_text(800, true), "500 mi");
-        assert_eq!(radius_text(1600, true), "1,000 mi");
-        assert_eq!(radius_text(1600, false), "1,600 km");
+        assert_eq!(radius_text(160, Units::IMPERIAL), "100 mi");
+        assert_eq!(radius_text(800, Units::IMPERIAL), "500 mi");
+        assert_eq!(radius_text(1600, Units::IMPERIAL), "1,000 mi");
+        assert_eq!(radius_text(1600, Units::METRIC), "1,600 km");
     }
 
     #[test]

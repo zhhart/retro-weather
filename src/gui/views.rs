@@ -9,11 +9,13 @@ use eframe::egui::{
 };
 use weather::api::{at, AirQuality, Alert, Forecast, Num};
 use weather::location::Location;
+use weather::units::Units;
 use weather::util;
 
 pub struct Data {
     pub loc: Location,
-    pub imperial: bool,
+    /// The units the forecast's numbers are in.
+    pub units: Units,
     pub f: Forecast,
     pub aq: Result<AirQuality, String>,
     /// None when the location is outside NWS coverage.
@@ -52,47 +54,21 @@ pub fn temp(v: Num) -> String {
         None => "--".into(),
     }
 }
-pub fn t_unit(imp: bool) -> &'static str {
-    if imp {
-        "°F"
-    } else {
-        "°C"
-    }
-}
-pub fn w_unit(imp: bool) -> &'static str {
-    if imp {
-        "mph"
-    } else {
-        "km/h"
-    }
-}
-pub fn precip(v: Num, imp: bool) -> String {
-    match v {
-        None => "--".into(),
-        Some(p) if imp => format!("{p:.2} in"),
-        Some(p) => format!("{p:.1} mm"),
-    }
+pub fn precip(v: Num, u: Units) -> String {
+    v.map(|p| u.rain_text(p)).unwrap_or_else(|| "--".into())
 }
 pub fn pct(v: Num) -> String {
     v.map(|p| format!("{p:.0}%")).unwrap_or_else(|| "--".into())
 }
-pub fn wind(speed: Num, dir: Num, imp: bool) -> String {
+pub fn wind(speed: Num, dir: Num, u: Units) -> String {
     match speed {
         None => "--".into(),
         Some(s) => format!(
-            "{:.0} {}{}",
-            s,
-            w_unit(imp),
+            "{}{}",
+            u.wind_text(s),
             dir.map(|d| format!(" {}", util::compass(d)))
                 .unwrap_or_default()
         ),
-    }
-}
-pub fn celsius(v: f64, imp: bool) -> f64 {
-    if imp {
-        (v - 32.0) * 5.0 / 9.0
-    } else {
-        v
     }
 }
 
@@ -248,7 +224,7 @@ pub fn task_pane(ui: &mut Ui, rect: Rect, th: &Theme, data: Option<&Data>, clock
     let f = &d.f;
     let c = &f.current;
     let di = f.today_index();
-    let imp = d.imperial;
+    let units = d.units;
     let is_day = c.is_day.unwrap_or(1.0) > 0.5;
 
     // Current conditions
@@ -299,7 +275,7 @@ pub fn task_pane(ui: &mut Ui, rect: Rect, th: &Theme, data: Option<&Data>, clock
         &p,
         Pos2::new(tr.right() + 1.0, r.top() + 50.0),
         Align2::LEFT_TOP,
-        t_unit(imp).trim_start_matches('°'),
+        units.temp_letter(),
         15.0,
         th.pane_dim,
         true,
@@ -373,40 +349,28 @@ pub fn task_pane(ui: &mut Ui, rect: Rect, th: &Theme, data: Option<&Data>, clock
 
     // Details
     let rows: Vec<(&str, String)> = vec![
-        ("Wind", wind(c.wind_speed_10m, c.wind_direction_10m, imp)),
+        ("Wind", wind(c.wind_speed_10m, c.wind_direction_10m, units)),
         (
             "Gusts",
             c.wind_gusts_10m
-                .map(|g| format!("{g:.0} {}", w_unit(imp)))
+                .map(|g| units.wind_text(g))
                 .unwrap_or("--".into()),
         ),
         ("Humidity", pct(c.relative_humidity_2m)),
         (
             "Dew point",
-            format!(
-                "{}{}",
-                temp(c.dew_point_2m),
-                t_unit(imp).trim_start_matches('°')
-            ),
+            format!("{}{}", temp(c.dew_point_2m), units.temp_letter()),
         ),
         (
             "Pressure",
-            match c.pressure_msl {
-                None => "--".into(),
-                Some(v) if imp => format!("{:.2} inHg", v * 0.02953),
-                Some(v) => format!("{v:.0} hPa"),
-            },
+            c.pressure_msl
+                .map(|v| units.pressure_text(v))
+                .unwrap_or("--".into()),
         ),
         (
             "Visibility",
             c.visibility
-                .map(|v| {
-                    if imp {
-                        format!("{:.1} mi", v / 1609.344)
-                    } else {
-                        format!("{:.1} km", v / 1000.0)
-                    }
-                })
+                .map(|v| units.visibility_text(v))
                 .unwrap_or("--".into()),
         ),
         ("Cloud cover", pct(c.cloud_cover)),
@@ -421,7 +385,7 @@ pub fn task_pane(ui: &mut Ui, rect: Rect, th: &Theme, data: Option<&Data>, clock
             format!(
                 "{} · {}",
                 pct(at(&f.daily.precipitation_probability_max, di)),
-                precip(at(&f.daily.precipitation_sum, di), imp)
+                precip(at(&f.daily.precipitation_sum, di), units)
             ),
         ),
     ];
@@ -828,7 +792,7 @@ pub fn overview(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) ->
         // Extra detail lines when the card is tall enough.
         let extra = [
             at(&f.daily.wind_speed_10m_max, i)
-                .map(|w| (format!("Wind {w:.0} {}", w_unit(d.imperial)), "wind")),
+                .map(|w| (format!("Wind {}", d.units.wind_text(w)), "wind")),
             at(&f.daily.uv_index_max, i)
                 .map(|u| (format!("UV {u:.0} {}", util::uv_category(u)), "uv")),
         ];
@@ -1322,7 +1286,7 @@ pub fn hourly(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) {
             let tcol = if resp.hovered() {
                 tc
             } else {
-                tv.map(|v| mix(temp_color(celsius(v, d.imperial)), tc, 0.35))
+                tv.map(|v| mix(temp_color(d.units.celsius(v)), tc, 0.35))
                     .unwrap_or(tc)
             };
             text(
@@ -1359,7 +1323,7 @@ pub fn hourly(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) {
                 p,
                 Pos2::new(cx(6), y),
                 Align2::LEFT_CENTER,
-                &precip(at(&h.precipitation, i), d.imperial),
+                &precip(at(&h.precipitation, i), d.units),
                 12.0,
                 dc,
                 false,
@@ -1381,7 +1345,7 @@ pub fn hourly(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) {
                 &wind(
                     at(&h.wind_speed_10m, i),
                     at(&h.wind_direction_10m, i),
-                    d.imperial,
+                    d.units,
                 ),
                 12.0,
                 tc,
@@ -1582,8 +1546,8 @@ pub fn daily(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) {
                         p,
                         bar,
                         &[
-                            (0.0, temp_color(celsius(a, d.imperial))),
-                            (1.0, temp_color(celsius(b, d.imperial))),
+                            (0.0, temp_color(d.units.celsius(a))),
+                            (1.0, temp_color(d.units.celsius(b))),
                         ],
                     );
                     let gl = Rect::from_min_max(bar.min, Pos2::new(bar.right(), bar.center().y));
@@ -1608,9 +1572,9 @@ pub fn daily(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) {
                 false,
                 th.shadow,
             );
-            let mut pr = precip(at(&dd.precipitation_sum, i), d.imperial);
+            let mut pr = precip(at(&dd.precipitation_sum, i), d.units);
             if let Some(s) = at(&dd.snowfall_sum, i).filter(|s| *s > 0.0) {
-                pr = format!("{s:.1} {} snow", if d.imperial { "in" } else { "cm" });
+                pr = format!("{} snow", d.units.snow_text(s));
             }
             text(
                 p,
@@ -1638,7 +1602,7 @@ pub fn daily(ui: &mut Ui, rect: Rect, th: &Theme, d: &Data, clock12: bool) {
                 &wind(
                     at(&dd.wind_speed_10m_max, i),
                     at(&dd.wind_direction_10m_dominant, i),
-                    d.imperial,
+                    d.units,
                 ),
                 12.0,
                 tc,
@@ -2185,30 +2149,30 @@ pub fn message(p: &egui::Painter, rect: Rect, th: &Theme, title: &str, body: &st
 
 // ------------------------------------------------------------------ ticker
 
-pub fn ticker_text(d: &Data) -> String {
+pub fn ticker_text(d: &Data, clock12: bool) -> String {
     let f = &d.f;
     let c = &f.current;
     let di = f.today_index();
-    let imp = d.imperial;
+    let units = d.units;
     let name = d.loc.name.split(',').next().unwrap_or("").trim();
     let mut parts = vec![format!(
         "Currently in {name}: {}{} and {}",
         temp(c.temperature_2m),
-        t_unit(imp).trim_start_matches('°'),
+        units.temp_letter(),
         util::wmo(c.weather_code).0.to_lowercase()
     )];
     parts.push(format!("Feels like {}", temp(c.apparent_temperature)));
     parts.push(format!("Humidity {}", pct(c.relative_humidity_2m)));
     parts.push(format!(
         "Wind {}",
-        wind(c.wind_speed_10m, c.wind_direction_10m, imp)
+        wind(c.wind_speed_10m, c.wind_direction_10m, units)
     ));
     for a in d.alert_list() {
         let until = a
             .ends
             .as_ref()
             .or(a.expires.as_ref())
-            .map(|t| format!(" until {}", util::fmt_datetime(t, imp)))
+            .map(|t| format!(" until {}", util::fmt_datetime(t, clock12)))
             .unwrap_or_default();
         parts.push(format!("{}{}", a.event.to_uppercase(), until));
     }

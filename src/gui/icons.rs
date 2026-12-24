@@ -24,6 +24,15 @@ pub fn set_icons(s: IconSet) {
     ICONS.with(|c| c.set(s));
 }
 
+/// Paint something with another icon set, then go back to the current one.
+pub fn with_icons<R>(s: IconSet, paint: impl FnOnce() -> R) -> R {
+    let before = icons();
+    set_icons(s);
+    let r = paint();
+    set_icons(before);
+    r
+}
+
 fn icons() -> IconSet {
     ICONS.with(|c| c.get())
 }

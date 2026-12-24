@@ -14,6 +14,7 @@
 //! fetched from `/categories/{id}` for every category instead.
 
 use crate::api::Client;
+use crate::units::Units;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -393,13 +394,13 @@ pub fn event_distance_km(e: &Event, lat: f64, lon: f64) -> f64 {
 }
 
 /// "42 mi NW" / "68 km NW" from a place to the event's latest position.
-pub fn distance_text(e: &Event, lat: f64, lon: f64, imperial: bool) -> String {
+pub fn distance_text(e: &Event, lat: f64, lon: f64, units: Units) -> String {
     let Some(f) = e.latest() else {
         return String::new();
     };
     let km = distance_km(lat, lon, f.lat, f.lon);
     let dir = crate::util::compass(bearing(lat, lon, f.lat, f.lon));
-    let (v, u) = if imperial {
+    let (v, u) = if units.miles() {
         (km / 1.609_344, "mi")
     } else {
         (km, "km")
@@ -423,10 +424,10 @@ fn group(v: u64) -> String {
     out
 }
 
-/// Event size in the user's units: storm winds in mph or km/h, areas in
+/// Event size in the user's units: storm winds in the wind unit, areas in
 /// acres or hectares, square nautical miles in sq mi or km²; earthquake
 /// magnitudes unchanged.
-pub fn magnitude_text(value: f64, unit: &str, imperial: bool) -> String {
+pub fn magnitude_text(value: f64, unit: &str, units: Units) -> String {
     let n = |v: f64| {
         if v >= 100.0 {
             group(v.round() as u64)
@@ -438,28 +439,25 @@ pub fn magnitude_text(value: f64, unit: &str, imperial: bool) -> String {
     };
     match unit.to_ascii_lowercase().as_str() {
         "kts" | "kt" | "knots" => {
-            if imperial {
-                format!("{} mph winds", n(value * 1.150_78))
-            } else {
-                format!("{} km/h winds", n(value * 1.852))
-            }
+            let v = units.wind_from_kmh(value * 1.852);
+            format!("{} {} winds", n(v), units.wind_label())
         }
         "acres" | "acre" => {
-            if imperial {
+            if units.miles() {
                 format!("{} acres", n(value))
             } else {
                 format!("{} ha", n(value * 0.404_686))
             }
         }
         "hectare" | "hectares" | "ha" => {
-            if imperial {
+            if units.miles() {
                 format!("{} acres", n(value * 2.471_05))
             } else {
                 format!("{} ha", n(value))
             }
         }
         "nm^2" => {
-            if imperial {
+            if units.miles() {
                 format!("{} sq mi", n(value * 1.325_08))
             } else {
                 format!("{} km²", n(value * 3.429_904))
@@ -510,11 +508,20 @@ mod tests {
         let d = distance_km(30.2672, -97.7431, 32.7767, -96.797);
         assert!((d - 293.0).abs() < 5.0, "{d}");
         assert_eq!(util_compass(bearing(0.0, 0.0, 1.0, 0.0)), "N");
-        assert_eq!(magnitude_text(100.0, "kts", true), "115 mph winds");
-        assert_eq!(magnitude_text(100.0, "kts", false), "185 km/h winds");
-        assert_eq!(magnitude_text(1000.0, "acres", false), "405 ha");
-        assert_eq!(magnitude_text(12000.0, "acres", true), "12,000 acres");
-        assert_eq!(magnitude_text(5.4, "Mb", true), "magnitude 5.4");
+        assert_eq!(
+            magnitude_text(100.0, "kts", Units::IMPERIAL),
+            "115 mph winds"
+        );
+        assert_eq!(
+            magnitude_text(100.0, "kts", Units::METRIC),
+            "185 km/h winds"
+        );
+        assert_eq!(magnitude_text(1000.0, "acres", Units::METRIC), "405 ha");
+        assert_eq!(
+            magnitude_text(12000.0, "acres", Units::IMPERIAL),
+            "12,000 acres"
+        );
+        assert_eq!(magnitude_text(5.4, "Mb", Units::IMPERIAL), "magnitude 5.4");
     }
 
     fn util_compass(d: f64) -> &'static str {

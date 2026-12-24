@@ -1,13 +1,14 @@
 //! Terminal rendering of forecast data.
 
 use weather::api::{at, AirQuality, Alert, Forecast, Num};
+use weather::units::Units;
 use weather::util::*;
 
 pub struct Ctx {
     pub color: bool,
     pub icons: bool,
     pub clock12: bool,
-    pub imperial: bool,
+    pub units: Units,
     pub width: usize,
 }
 
@@ -29,20 +30,12 @@ impl Ctx {
         self.paint("1;36", s)
     }
 
-    fn celsius(&self, v: f64) -> f64 {
-        if self.imperial {
-            (v - 32.0) * 5.0 / 9.0
-        } else {
-            v
-        }
-    }
-
     /// Temperature with colour by value, e.g. "48°".
     pub fn temp(&self, v: Num) -> String {
         match v {
             None => "--".into(),
             Some(t) => {
-                let c = self.celsius(t);
+                let c = self.units.celsius(t);
                 let code = match c {
                     c if c <= -10.0 => "38;5;111",
                     c if c <= 0.0 => "38;5;39",
@@ -61,18 +54,7 @@ impl Ctx {
     }
 
     pub fn temp_unit(&self) -> &'static str {
-        if self.imperial {
-            "F"
-        } else {
-            "C"
-        }
-    }
-    pub fn wind_unit(&self) -> &'static str {
-        if self.imperial {
-            "mph"
-        } else {
-            "km/h"
-        }
+        self.units.temp_letter()
     }
 
     pub fn wind(&self, speed: Num, dir: Num) -> String {
@@ -84,25 +66,18 @@ impl Ctx {
                     (true, Some(d)) => format!(" {}", wind_arrow(d)),
                     _ => String::new(),
                 };
-                format!("{:.0} {}{d}{a}", s, self.wind_unit())
+                format!("{}{d}{a}", self.units.wind_text(s))
             }
         }
     }
 
     pub fn precip(&self, v: Num) -> String {
-        match v {
-            None => "--".into(),
-            Some(p) if self.imperial => format!("{p:.2} in"),
-            Some(p) => format!("{p:.1} mm"),
-        }
+        v.map(|p| self.units.rain_text(p))
+            .unwrap_or_else(|| "--".into())
     }
 
     pub fn snow(&self, v: f64) -> String {
-        if self.imperial {
-            format!("{v:.1} in")
-        } else {
-            format!("{v:.1} cm")
-        }
+        self.units.snow_text(v)
     }
 
     pub fn pct(&self, v: Num) -> String {
@@ -214,13 +189,7 @@ pub fn header(ctx: &Ctx, name: &str, f: &Forecast) -> String {
     );
     let elev = f
         .elevation
-        .map(|e| {
-            if ctx.imperial {
-                format!(", {:.0} ft", e * 3.28084)
-            } else {
-                format!(", {e:.0} m")
-            }
-        })
+        .map(|e| format!(", {}", ctx.units.elevation_text(e)))
         .unwrap_or_default();
     let tz = f.timezone_abbreviation.clone().unwrap_or_default();
     format!(
@@ -267,7 +236,7 @@ pub fn current(ctx: &Ctx, f: &Forecast, aq: Option<&AirQuality>) -> String {
 
     let gusts = c
         .wind_gusts_10m
-        .map(|g| format!(", gusts {:.0} {}", g, ctx.wind_unit()))
+        .map(|g| format!(", gusts {}", ctx.units.wind_text(g)))
         .unwrap_or_default();
     out.push(two_col(
         ctx,
@@ -289,11 +258,10 @@ pub fn current(ctx: &Ctx, f: &Forecast, aq: Option<&AirQuality>) -> String {
         )),
     ));
 
-    let pressure = match c.pressure_msl {
-        None => "--".into(),
-        Some(p) if ctx.imperial => format!("{:.2} inHg", p * 0.0295300),
-        Some(p) => format!("{p:.0} hPa"),
-    };
+    let pressure = c
+        .pressure_msl
+        .map(|p| ctx.units.pressure_text(p))
+        .unwrap_or_else(|| "--".into());
     out.push(two_col(
         ctx,
         ("Pressure", pressure),
@@ -309,11 +277,7 @@ pub fn current(ctx: &Ctx, f: &Forecast, aq: Option<&AirQuality>) -> String {
         None => "--".into(),
         Some(v) => {
             let meters = if vis_unit == "ft" { v * 0.3048 } else { v };
-            if ctx.imperial {
-                format!("{:.1} mi", meters / 1609.344)
-            } else {
-                format!("{:.1} km", meters / 1000.0)
-            }
+            ctx.units.visibility_text(meters)
         }
     };
     let uv = c
@@ -558,7 +522,7 @@ pub fn daily(ctx: &Ctx, f: &Forecast, days: usize, detail: bool) -> String {
                 parts.push(format!("daylight {}", fmt_duration(dl)));
             }
             if let Some(g) = at(&d.wind_gusts_10m_max, i) {
-                parts.push(format!("gusts {:.0} {}", g, ctx.wind_unit()));
+                parts.push(format!("gusts {}", ctx.units.wind_text(g)));
             }
             if let Some(ph) = at(&d.precipitation_hours, i).filter(|p| *p > 0.0) {
                 parts.push(format!("{ph:.0} h of precip"));

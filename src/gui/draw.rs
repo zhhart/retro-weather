@@ -1438,11 +1438,9 @@ pub fn slider(ui: &mut Ui, rect: Rect, id: Id, value: &mut f32, th: &Theme) -> b
     changed
 }
 
-/// Single-line text input with a themed frame.
-pub fn text_field(ui: &mut Ui, rect: Rect, th: &Theme, value: &mut String, hint: &str) -> Response {
-    let p = ui.painter().clone();
+/// The themed box of a text input.
+pub fn field_frame(p: &Painter, rect: Rect, hov: bool, th: &Theme) {
     let mac = th.mac.filter(|m| *m != Mac::Platinum);
-    let p = &p;
     match th.style {
         _ if mac.is_some() => {
             let rad = match mac {
@@ -1487,7 +1485,6 @@ pub fn text_field(ui: &mut Ui, rect: Rect, th: &Theme, value: &mut String, hint:
         }
         Style::Aero => {
             p.rect_filled(rect, cr(2.0), Color32::WHITE);
-            let hov = ui.rect_contains_pointer(rect);
             p.rect_stroke(
                 rect,
                 cr(2.0),
@@ -1503,6 +1500,13 @@ pub fn text_field(ui: &mut Ui, rect: Rect, th: &Theme, value: &mut String, hint:
             );
         }
     }
+}
+
+/// Single-line text input with a themed frame.
+pub fn text_field(ui: &mut Ui, rect: Rect, th: &Theme, value: &mut String, hint: &str) -> Response {
+    let mac = th.mac.filter(|m| *m != Mac::Platinum);
+    let hov = ui.rect_contains_pointer(rect);
+    field_frame(ui.painter(), rect, hov, th);
     let inner = rect.shrink2(Vec2::new(4.0, 3.0));
     let edit = egui::TextEdit::singleline(value)
         .frame(false)
@@ -1525,12 +1529,48 @@ pub fn text_field(ui: &mut Ui, rect: Rect, th: &Theme, value: &mut String, hint:
     resp
 }
 
+/// A line in a drop-down list.
+pub enum DropRow<'a> {
+    Heading(&'a str),
+    Item(&'a str),
+    /// An item with a small colour sample in front.
+    Swatch(&'a str, &'a [(f32, Color32)]),
+}
+
+impl DropRow<'_> {
+    fn label(&self) -> &str {
+        match self {
+            DropRow::Heading(s) | DropRow::Item(s) | DropRow::Swatch(s, _) => s,
+        }
+    }
+}
+
+fn swatch(p: &Painter, c: Pos2, stops: &[(f32, Color32)]) {
+    let r = Rect::from_center_size(c, Vec2::new(14.0, 12.0));
+    vgrad(p, r, [2.0; 4], stops);
+    p.rect_stroke(r, cr(2.0), st(1.0, rgba(0x000000, 120)), StrokeKind::Inside);
+}
+
 /// Drop-down list. Returns true when a different item was picked.
 pub fn dropdown(
     ui: &mut Ui,
     rect: Rect,
     id: Id,
     items: &[&str],
+    selected: &mut usize,
+    th: &Theme,
+) -> bool {
+    let rows: Vec<DropRow> = items.iter().map(|s| DropRow::Item(s)).collect();
+    dropdown_rows(ui, rect, id, &rows, selected, th)
+}
+
+/// Drop-down list with headings and colour samples; `selected` counts rows.
+/// Scrolls when it is taller than the window.
+pub fn dropdown_rows(
+    ui: &mut Ui,
+    rect: Rect,
+    id: Id,
+    items: &[DropRow],
     selected: &mut usize,
     th: &Theme,
 ) -> bool {
@@ -1544,12 +1584,17 @@ pub fn dropdown(
     let resp = ui.interact(rect, id, Sense::click());
     dropdown_field(ui.painter(), rect, resp.hovered() || was_open, th);
     let p = ui.painter();
-    let label = items.get(*selected).copied().unwrap_or("");
+    let mut x = 7.0;
+    if let Some(DropRow::Swatch(_, stops)) = items.get(*selected) {
+        swatch(p, rect.left_center() + Vec2::new(14.0, 0.0), stops);
+        x = 27.0;
+    }
+    let label = items.get(*selected).map_or("", |r| r.label());
     text(
         p,
-        rect.left_center() + Vec2::new(7.0, 0.0),
+        rect.left_center() + Vec2::new(x, 0.0),
         Align2::LEFT_CENTER,
-        &fit(p, label, 12.5, false, rect.width() - 32.0),
+        &fit(p, label, 12.5, false, rect.width() - 25.0 - x),
         12.5,
         Color32::BLACK,
         false,
@@ -1563,15 +1608,21 @@ pub fn dropdown(
     if open {
         const ROW: f32 = 20.0;
         let mac = th.mac.filter(|m| *m != Mac::Platinum);
-        let size = Vec2::new(rect.width(), items.len() as f32 * ROW + 4.0);
-        // Below the box, or above it when there is no room.
-        let mut lr = Rect::from_min_size(rect.left_bottom() + Vec2::new(0.0, 1.0), size);
-        if lr.bottom() > ctx.screen_rect().bottom() - 4.0 {
-            lr = Rect::from_min_size(rect.left_top() - Vec2::new(0.0, size.y + 1.0), size);
-        }
+        // Below the box, or above it when there is more room.
+        let screen = ctx.screen_rect();
+        let full = items.len() as f32 * ROW + 4.0;
+        let below = screen.bottom() - rect.bottom() - 5.0;
+        let above = rect.top() - screen.top() - 5.0;
+        let down = full <= below || below >= above;
+        let size = Vec2::new(rect.width(), full.min(if down { below } else { above }));
+        let at = if down {
+            rect.left_bottom() + Vec2::new(0.0, 1.0)
+        } else {
+            rect.left_top() - Vec2::new(0.0, size.y + 1.0)
+        };
         let list = egui::Area::new(id.with("list"))
             .order(egui::Order::Foreground)
-            .fixed_pos(lr.min)
+            .fixed_pos(at)
             .show(&ctx, |ui| {
                 let (lr, back) = ui.allocate_exact_size(size, Sense::click());
                 let p = ui.painter().clone();
@@ -1594,37 +1645,74 @@ pub fn dropdown(
                 );
                 p.rect_filled(lr, cr(rad), Color32::WHITE);
                 p.rect_stroke(lr, cr(rad), st(1.0, border), StrokeKind::Inside);
-                let rows: Vec<(Rect, Response)> = (0..items.len())
-                    .map(|i| {
-                        let rr = Rect::from_min_size(
-                            lr.min + Vec2::new(2.0, 2.0 + i as f32 * ROW),
-                            Vec2::new(lr.width() - 4.0, ROW),
-                        );
-                        (rr, ui.interact(rr, id.with(i), Sense::click()))
-                    })
-                    .collect();
-                // The current choice is highlighted until the pointer is on a row.
-                let hovered = rows.iter().position(|(_, r)| r.hovered());
+                let inner = lr.shrink(2.0);
                 let mut picked = None;
-                for (i, (rr, r)) in rows.iter().enumerate() {
-                    let on = hovered.unwrap_or(*selected) == i;
-                    if on {
-                        p.rect_filled(*rr, cr((rad - 2.0).max(0.0)), hot);
-                    }
-                    text(
-                        &p,
-                        rr.left_center() + Vec2::new(5.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        items[i],
-                        12.5,
-                        if on { Color32::WHITE } else { Color32::BLACK },
-                        false,
-                        None,
-                    );
-                    if r.clicked() {
-                        picked = Some(i);
-                    }
-                }
+                ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt(id.with("scroll"))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            let w = ui.available_width();
+                            let rows: Vec<Option<(Rect, Response)>> = items
+                                .iter()
+                                .enumerate()
+                                .map(|(i, row)| {
+                                    let (rr, _) =
+                                        ui.allocate_exact_size(Vec2::new(w, ROW), Sense::hover());
+                                    if i == *selected && !was_open {
+                                        ui.scroll_to_rect(rr, Some(egui::Align::Center));
+                                    }
+                                    (!matches!(row, DropRow::Heading(_)))
+                                        .then(|| (rr, ui.interact(rr, id.with(i), Sense::click())))
+                                        .or_else(|| {
+                                            text(
+                                                ui.painter(),
+                                                rr.left_center() + Vec2::new(5.0, 1.0),
+                                                Align2::LEFT_CENTER,
+                                                row.label(),
+                                                11.5,
+                                                hex(0x6D6D6D),
+                                                true,
+                                                None,
+                                            );
+                                            None
+                                        })
+                                })
+                                .collect();
+                            // The current choice is highlighted until the
+                            // pointer is on a row.
+                            let hovered = rows
+                                .iter()
+                                .position(|r| r.as_ref().is_some_and(|r| r.1.hovered()));
+                            let p = ui.painter();
+                            for (i, row) in rows.iter().enumerate() {
+                                let Some((rr, r)) = row else { continue };
+                                let on = hovered.unwrap_or(*selected) == i;
+                                if on {
+                                    p.rect_filled(*rr, cr((rad - 2.0).max(0.0)), hot);
+                                }
+                                let mut x = 5.0;
+                                if let DropRow::Swatch(_, stops) = &items[i] {
+                                    swatch(p, rr.left_center() + Vec2::new(19.0, 0.0), stops);
+                                    x = 32.0;
+                                }
+                                text(
+                                    p,
+                                    rr.left_center() + Vec2::new(x, 0.0),
+                                    Align2::LEFT_CENTER,
+                                    &fit(p, items[i].label(), 12.5, false, rr.width() - x - 2.0),
+                                    12.5,
+                                    if on { Color32::WHITE } else { Color32::BLACK },
+                                    false,
+                                    None,
+                                );
+                                if r.clicked() {
+                                    picked = Some(i);
+                                }
+                            }
+                        });
+                });
                 (picked, back)
             });
         ctx.move_to_top(list.response.layer_id);
@@ -1633,7 +1721,7 @@ pub fn dropdown(
             changed = i != *selected;
             *selected = i;
             open = false;
-        } else if back.clicked_elsewhere() && !resp.clicked() {
+        } else if back.clicked_elsewhere() && !back.contains_pointer() && !resp.clicked() {
             open = false;
         }
     }

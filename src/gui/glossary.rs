@@ -54,7 +54,7 @@ pub fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "fav-remove" => ("Remove from favorites", "This place is a favorite. Click to remove it from the Places menu."),
         "my_location" => ("My location", "Show the weather for where you are now. Your computer's location service finds you, and may ask for permission first. If it cannot, the position is estimated from your internet address, which can be off by many miles. Only a position rounded to about 1 km is sent, to look up the place name and forecast."),
         "map_here" => ("My location", "Move the map to where you are now, marked with a blue dot. The pale circle shows how exact the position is. Click the label to open the forecast there."),
-        "settings" => ("Settings", "Units, updates, notifications, places and the look of the app."),
+        "settings" => ("Settings", "Units, theme, places, notifications, sounds and updates."),
         "refresh" => ("Refresh (F5)", "Download the latest forecast now. The app also refreshes automatically; choose how often in Settings."),
         "ev_wildfires" => ("Wildfire", "An uncontrolled fire burning in forest, grass or brush. The size is the area burned so far, as reported by fire agencies (1 hectare = 2.47 acres; 640 acres = 1 square mile). Smoke can lower air quality hundreds of miles downwind."),
         "ev_storms" => ("Severe storm", "In this feed, mostly tropical cyclones: hurricanes, typhoons and tropical storms. The line on the map is the path of the storm's centre; the size is its strongest sustained wind. Hurricane strength starts at 74 mph (119 km/h)."),

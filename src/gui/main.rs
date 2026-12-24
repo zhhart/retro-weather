@@ -18,6 +18,7 @@ mod map;
 mod mem;
 mod native;
 mod notify;
+mod preview;
 mod scene;
 mod settings;
 mod theme;
@@ -56,7 +57,6 @@ struct App {
     /// Broadcast ticker text, rebuilt only when the forecast changes.
     ticker: std::cell::RefCell<(f64, f64, String)>,
     tab: Tab,
-    theme_menu: bool,
     /// Desktop layout state: forecast page, hours/days, feature panel, search.
     desk_page: usize,
     desk_hours: bool,
@@ -110,7 +110,6 @@ impl App {
             mac_platform: mac,
             ticker: std::cell::RefCell::new((0.0, 0.0, String::new())),
             tab: Tab::Overview,
-            theme_menu: false,
             desk_page: 0,
             desk_hours: false,
             desk_panel: 0,
@@ -997,32 +996,9 @@ fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
     x = lab.right() + 8.0;
 
     // Fixed-width controls; the search field takes what is left.
-    let mut settings_label = if app.mac_platform {
-        "Preferences"
-    } else {
-        "Settings"
-    };
-    let mut w_settings = draw::text_width(ui.painter(), settings_label, 12.5, false) + 44.0;
-    let (w_go, w_here, w_star, w_places, w_refresh, w_units) = (46.0, 30.0, 30.0, 92.0, 30.0, 72.0);
-    let theme_w = (rect.width() * 0.2).clamp(150.0, 230.0);
-    let mut fixed = w_go
-        + w_here
-        + w_star
-        + w_places
-        + w_refresh
-        + w_units
-        + w_settings
-        + gap * 8.0
-        + 10.0
-        + theme_w
-        + 10.0;
-    if rect.right() - x - fixed < 130.0 {
-        // Narrow window: just the gear.
-        fixed -= w_settings - 30.0;
-        w_settings = 30.0;
-        settings_label = "";
-    }
-    let field_w = (rect.right() - x - fixed).clamp(120.0, 340.0);
+    let (w_go, w_here, w_star, w_places, w_refresh, w_gear) = (46.0, 30.0, 30.0, 92.0, 30.0, 30.0);
+    let fixed = w_go + w_here + w_star + w_places + w_refresh + w_gear + gap * 6.0 + 10.0;
+    let field_w = (rect.right() - x - fixed).clamp(120.0, 460.0);
     let fr = Rect::from_min_size(Pos2::new(x, y), Vec2::new(field_w, h));
     let resp = draw::text_field(
         ui,
@@ -1058,71 +1034,25 @@ fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
     let places_r = place(w_places);
     if draw::icon_button(ui, places_r, Id::new("places"), "Places ▾", Icon::Pin, &th).clicked() {
         app.places_menu = !app.places_menu;
-        app.theme_menu = false;
     }
     let refresh_r = place(w_refresh);
     if draw::icon_button(ui, refresh_r, Id::new("refresh"), "", Icon::Refresh, &th).clicked() {
         app.core.refresh();
     }
     glossary_hint(refresh_r, "refresh");
-    let imp = app
-        .core
-        .settings
-        .units
-        .unwrap_or_else(|| app.core.data.as_ref().map(|d| d.imperial).unwrap_or(false));
-    let ul = if imp { "°F → °C" } else { "°C → °F" };
-    if draw::button(ui, place(w_units), Id::new("units"), ul, &th, Btn::Normal).clicked() {
-        app.core.settings.units = Some(!imp);
-        app.core.settings.store(&mut app.core.cfg);
-        app.core.save_cfg();
-        if app.core.data.is_some() {
-            app.core.refresh();
-        }
-    }
-    let settings_r = place(w_settings);
-    if settings_label.is_empty() {
-        glossary_hint(settings_r, "settings");
-    }
-    if draw::icon_button(
-        ui,
-        settings_r,
-        Id::new("settings-btn"),
-        settings_label,
-        Icon::Gear,
-        &th,
-    )
-    .clicked()
-    {
+    // Always in the corner, wherever the other buttons end.
+    let settings_r = Rect::from_min_size(
+        Pos2::new(rect.right() - 10.0 - w_gear, y),
+        Vec2::new(w_gear, h),
+    );
+    glossary_hint(settings_r, "settings");
+    if draw::icon_button(ui, settings_r, Id::new("settings-btn"), "", Icon::Gear, &th).clicked() {
         let cfg = app.core.cfg.clone();
-        app.dialog.open_with(&app.core.settings, app.theme, &cfg, 0);
+        app.dialog
+            .open_with(&app.core.settings, app.theme, &cfg, settings::TAB_GENERAL);
         app.places_menu = false;
-        app.theme_menu = false;
     }
 
-    // Theme picker on the right
-    let tr = Rect::from_min_size(
-        Pos2::new(rect.right() - theme_w - 10.0, y),
-        Vec2::new(theme_w, h),
-    );
-    let label = draw::fit(
-        ui.painter(),
-        &format!("Theme: {}  ▾", app.th().name),
-        12.5,
-        true,
-        theme_w - 12.0,
-    );
-    if draw::button(ui, tr, Id::new("theme-btn"), &label, &th, Btn::Normal).clicked() {
-        app.theme_menu = !app.theme_menu;
-        app.places_menu = false;
-    }
-    if app.theme_menu {
-        theme_menu(
-            app,
-            ui.ctx(),
-            Pos2::new(tr.right() - 236.0, tr.bottom() + 2.0),
-            tr,
-        );
-    }
     if app.places_menu {
         places_menu(
             app,
@@ -1472,7 +1402,8 @@ fn places_menu(app: &mut App, ctx: &egui::Context, pos: Pos2, button: Rect) {
         4 => app.core.locate(app_core::LocateFor::Weather),
         3 => {
             let cfg = app.core.cfg.clone();
-            app.dialog.open_with(&app.core.settings, app.theme, &cfg, 1);
+            app.dialog
+                .open_with(&app.core.settings, app.theme, &cfg, settings::TAB_LOCATIONS);
         }
         _ => {}
     }
@@ -1489,122 +1420,6 @@ fn places_menu(app: &mut App, ctx: &egui::Context, pos: Pos2, button: Rect) {
     }
     if close {
         app.places_menu = false;
-    }
-}
-
-fn theme_menu(app: &mut App, ctx: &egui::Context, pos: Pos2, button: Rect) {
-    let th = app.th_rc();
-    let item_h = 22.0;
-    let w = 236.0;
-    let mut rows: Vec<Option<usize>> = Vec::new();
-    let mut last = "";
-    for (i, t) in app.themes.iter().enumerate() {
-        if t.group != last {
-            rows.push(None);
-            last = t.group;
-        }
-        rows.push(Some(i));
-    }
-    let h = rows.len() as f32 * item_h + 6.0;
-    let rect = Rect::from_min_size(pos, Vec2::new(w, h));
-    let mut chosen = None;
-    let mut close = false;
-    egui::Area::new(Id::new("theme-menu"))
-        .order(Order::Foreground)
-        .fixed_pos(pos)
-        .show(ctx, |ui| {
-            let (r, _) = ui.allocate_exact_size(rect.size(), Sense::hover());
-            let p = ui.painter();
-            menu_frame(p, r, &th);
-            let mut y = r.top() + 3.0;
-            for (k, row) in rows.iter().enumerate() {
-                let ir =
-                    Rect::from_min_size(Pos2::new(r.left() + 3.0, y), Vec2::new(w - 6.0, item_h));
-                let base_text = if th.style == Style::Broadcast {
-                    th.text
-                } else {
-                    Color32::BLACK
-                };
-                match row {
-                    None => {
-                        let g = rows
-                            .get(k + 1)
-                            .copied()
-                            .flatten()
-                            .map(|i| theme::group_label(app.themes[i].group))
-                            .unwrap_or("");
-                        text(
-                            p,
-                            Pos2::new(ir.left() + 28.0, ir.center().y),
-                            Align2::LEFT_CENTER,
-                            g,
-                            11.5,
-                            if th.style == Style::Broadcast {
-                                th.accent
-                            } else {
-                                hex(0x6D6D6D)
-                            },
-                            true,
-                            th.shadow,
-                        );
-                    }
-                    Some(i) => {
-                        let resp = ui.interact(ir, Id::new(("theme-item", *i)), Sense::click());
-                        let p = ui.painter();
-                        let mut tc = base_text;
-                        if resp.hovered() {
-                            tc = menu_hover(p, ir, &th);
-                        }
-                        // Colour swatch from the theme's title bar
-                        let sw = Rect::from_center_size(
-                            Pos2::new(ir.left() + 11.0, ir.center().y),
-                            Vec2::new(14.0, 12.0),
-                        );
-                        let t = &app.themes[*i];
-                        draw::vgrad(p, sw, [2.0; 4], &t.title);
-                        p.rect_stroke(
-                            sw,
-                            draw::cr(2.0),
-                            Stroke::new(1.0_f32, rgba(0x000000, 120)),
-                            egui::StrokeKind::Inside,
-                        );
-                        let name = if *i == app.theme {
-                            format!("{}  ✔", t.name)
-                        } else {
-                            t.name.to_string()
-                        };
-                        text(
-                            p,
-                            Pos2::new(ir.left() + 28.0, ir.center().y),
-                            Align2::LEFT_CENTER,
-                            &name,
-                            12.5,
-                            tc,
-                            *i == app.theme,
-                            if resp.hovered() { None } else { th.shadow },
-                        );
-                        if resp.clicked() {
-                            chosen = Some(*i);
-                        }
-                    }
-                }
-                y += item_h;
-            }
-        });
-    if let Some(i) = chosen {
-        app.set_theme(i);
-        close = true;
-    }
-    let clicked_outside = ctx.input(|i| i.pointer.any_click())
-        && ctx
-            .input(|i| i.pointer.interact_pos())
-            .map(|p| !rect.contains(p) && !button.contains(p))
-            .unwrap_or(false);
-    if clicked_outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
-        close = true;
-    }
-    if close {
-        app.theme_menu = false;
     }
 }
 
@@ -1707,7 +1522,7 @@ fn status_bar(app: &App, ui: &mut Ui, rect: Rect, now: f64) {
                     .map(|f| f.fetched_unix)
                     .unwrap_or(0.0);
                 if cache.0 != d.fetched_unix || cache.1 != ev_at || cache.2.is_empty() {
-                    let mut msg = views::ticker_text(d);
+                    let mut msg = views::ticker_text(d, app.core.clock12());
                     let near = app.core.events.nearby(
                         &app.core.settings,
                         d.loc.lat,
@@ -1719,9 +1534,9 @@ fn status_bar(app: &App, ui: &mut Ui, rect: Rect, now: f64) {
                             "NATURAL EVENT: {} ({}), {}",
                             e.title,
                             e.category_name().to_lowercase(),
-                            weather::eonet::distance_text(e, d.loc.lat, d.loc.lon, d.imperial)
+                            weather::eonet::distance_text(e, d.loc.lat, d.loc.lon, d.units)
                         );
-                        if let Some(sz) = events::size_text(e, d.imperial) {
+                        if let Some(sz) = events::size_text(e, d.units) {
                             item.push_str(&format!(", {sz}"));
                         }
                         msg.push_str("   •   ");
@@ -2079,13 +1894,13 @@ fn tab_area(app: &mut App, ui: &mut Ui, rect: Rect, now: f64) {
 
 fn events_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme, now: f64) {
     let here = app.core.here();
-    let imperial = app.core.imperial();
+    let units = app.core.units();
     let clock12 = app.core.clock12();
     let mut s = app.core.settings.clone();
     let act = app
         .core
         .events
-        .show(ui, rect, th, &mut s, here.as_ref(), imperial, clock12, now);
+        .show(ui, rect, th, &mut s, here.as_ref(), units, clock12, now);
     if s != app.core.settings {
         app.core.settings = s;
         app.core.save_settings();
@@ -2117,7 +1932,7 @@ fn loading_text(app: &App) -> (&'static str, &'static str) {
 fn map_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) {
     let markers = app.core.map_markers();
     let client = app.core.client.clone();
-    let imperial = app.core.imperial();
+    let units = app.core.units();
     let evs: Vec<&weather::eonet::Event> = if app.core.settings.map_events {
         app.core
             .events
@@ -2147,7 +1962,7 @@ fn map_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) {
         .map(|p| (p.lat, p.lon, p.accuracy_m));
     let action = app
         .map
-        .show(ui, rect, th, &client, &markers, &evs, &mut opts, imperial);
+        .show(ui, rect, th, &client, &markers, &evs, &mut opts, units);
     drop(evs);
     if opts != before {
         app.core.settings.map_events = opts.events;
@@ -2179,11 +1994,11 @@ fn map_tab(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) {
 /// Small card above the Overview when ongoing natural events are nearby.
 /// Returns its rect when shown.
 fn events_banner(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) -> Option<Rect> {
-    let (lat, lon, imperial) = app
+    let (lat, lon, units) = app
         .core
         .data
         .as_ref()
-        .map(|d| (d.loc.lat, d.loc.lon, d.imperial))?;
+        .map(|d| (d.loc.lat, d.loc.lon, d.units))?;
     let km = app.core.settings.events_radius_km as f64;
     let near = app.core.events.nearby(&app.core.settings, lat, lon, km);
     let (first, _) = *near.first()?;
@@ -2203,7 +2018,7 @@ fn events_banner(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) -> Option<R
     } else {
         Color32::BLACK
     };
-    let radius = events::radius_text(app.core.settings.events_radius_km, imperial);
+    let radius = events::radius_text(app.core.settings.events_radius_km, units);
     let head = if n == 1 {
         format!("1 natural event within {radius}:")
     } else {
@@ -2223,7 +2038,7 @@ fn events_banner(app: &mut App, ui: &mut Ui, rect: Rect, th: &Theme) -> Option<R
         "{} ({}), {}",
         first.title,
         first.category_name().to_lowercase(),
-        weather::eonet::distance_text(first, lat, lon, imperial)
+        weather::eonet::distance_text(first, lat, lon, units)
     );
     let more = "View all ›";
     let mw = draw::text_width(&p, more, 12.0, true);
@@ -2376,7 +2191,7 @@ impl eframe::App for App {
         if prefs_key && !self.dialog.open {
             let cfg = self.core.cfg.clone();
             self.dialog
-                .open_with(&self.core.settings, self.theme, &cfg, 0);
+                .open_with(&self.core.settings, self.theme, &cfg, settings::TAB_GENERAL);
         }
         if close_key && self.mac_platform {
             ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -2497,7 +2312,7 @@ impl eframe::App for App {
             Some(notify::ToastClick::OpenUpdates) => {
                 let cfg = self.core.cfg.clone();
                 self.dialog
-                    .open_with(&self.core.settings, self.theme, &cfg, 5);
+                    .open_with(&self.core.settings, self.theme, &cfg, settings::TAB_UPDATES);
             }
             Some(notify::ToastClick::OpenAlerts) => {
                 self.tab = Tab::Alerts;
@@ -2513,7 +2328,7 @@ impl eframe::App for App {
             None => {}
         }
 
-        let blocked = self.dialog.open || self.places_menu || self.theme_menu;
+        let blocked = self.dialog.open || self.places_menu;
         glossary::show(ctx, &th, self.core.settings.tooltips, blocked);
 
         if self.core.loading_since.is_some()
@@ -2543,9 +2358,10 @@ impl App {
             }
             Action::OpenUrl(u) => ctx.open_url(egui::OpenUrl::new_tab(u)),
             Action::Ok | Action::Apply => {
-                let refetch = self.dialog.draft.units != self.core.settings.units
-                    || self.dialog.draft.us_source != self.core.settings.us_source;
+                let refetch = self.dialog.draft.us_source != self.core.settings.us_source;
                 self.core.settings = self.dialog.draft.clone();
+                self.core.apply_units();
+                self.ticker.borrow_mut().2.clear();
                 self.core.cfg.favorites = self.dialog.favorites.clone();
                 self.core.cfg.set_home(self.dialog.home.as_ref());
                 self.core.save_settings();

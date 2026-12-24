@@ -327,6 +327,46 @@ mod tests {
             .unwrap();
         }
     }
+
+    /// Every theme has a description and a preview that fills its space.
+    #[test]
+    fn previews_every_theme() {
+        use crate::{preview, theme};
+        use weather::units::Units;
+        let mut themes = theme::all();
+        themes.extend(theme::for_platform(true));
+        themes.push(theme::system(true, Color32::from_rgb(0x2F, 0x7C, 0xF6)));
+        for (i, th) in themes.iter().enumerate() {
+            assert!(theme::describe(th.id).len() > 40, "{}", th.id);
+            let opts = preview::Options {
+                mac: th.mac.is_some(),
+                units: if i % 2 == 0 {
+                    Units::IMPERIAL
+                } else {
+                    Units::METRIC
+                },
+                clock12: i % 2 == 0,
+            };
+            let before = crate::icons::style();
+            let img = Surface::new().render(Vec2::new(600.0, 330.0), 1.0, None, |ui, r| {
+                let r = r.shrink(6.0);
+                preview::window(ui, r.with_max_y(250.0), th, &opts);
+                preview::icon_strip(ui, r.with_min_y(258.0), th);
+            });
+            assert!(before == crate::icons::style(), "icon set restored");
+            let lit = img.rgba.chunks_exact(4).filter(|p| p[3] > 200).count();
+            assert!(lit > 600 * 330 * 85 / 100, "{} left gaps", th.id);
+            if let Ok(dir) = std::env::var("WEATHER_RENDER_DIR") {
+                super::super::raster::write_png(
+                    &std::path::Path::new(&dir).join(format!("preview-{i:02}-{}.png", th.id)),
+                    img.w as usize,
+                    img.h as usize,
+                    &img.rgba,
+                )
+                .unwrap();
+            }
+        }
+    }
 }
 
 #[cfg(test)]

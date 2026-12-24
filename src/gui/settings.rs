@@ -1,7 +1,8 @@
 //! Persistent GUI settings and the themed Settings dialog.
 
-use crate::draw::{self, text, Btn, Caption, Icon};
+use crate::draw::{self, text, Btn, Caption, DropRow, Icon};
 use crate::notify::{self, SoundKind};
+use crate::preview;
 use crate::theme::{hex, mix, rgba, Scene, Style, Theme};
 use crate::updates::{self, UpdateMode};
 use eframe::egui::{
@@ -10,6 +11,7 @@ use eframe::egui::{
 };
 use weather::api::Source;
 use weather::config::{Config, Favorite};
+use weather::units::{self, Units};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Delivery {
@@ -123,10 +125,54 @@ pub const SCENES: [(Option<Scene>, &str, &str); 4] = [
     (Some(Scene::Fireside), "fireside", "Fireside"),
 ];
 
+/// Minutes between automatic refreshes.
+pub const REFRESH: [(u32, &str); 6] = [
+    (0, "Off"),
+    (5, "Every 5 minutes"),
+    (10, "Every 10 minutes"),
+    (15, "Every 15 minutes"),
+    (30, "Every 30 minutes"),
+    (60, "Every hour"),
+];
+
+/// Pages of the settings dialog that other parts of the app open directly.
+pub const TAB_GENERAL: usize = 0;
+pub const TAB_APPEARANCE: usize = 1;
+pub const TAB_LOCATIONS: usize = 2;
+pub const TAB_UPDATES: usize = 6;
+
+/// Position in the quick unit list: automatic, imperial, metric, own mix.
+pub fn quick_units(u: Option<Units>) -> usize {
+    match u {
+        None => 0,
+        Some(Units::IMPERIAL) => 1,
+        Some(Units::METRIC) => 2,
+        Some(_) => 3,
+    }
+}
+
+/// Entries of the quick unit list; "own mix" is there only while it applies.
+pub fn quick_unit_labels(u: Option<Units>, auto: Units) -> Vec<String> {
+    let now = if auto == Units::IMPERIAL {
+        "imperial"
+    } else {
+        "metric"
+    };
+    let mut v = vec![
+        format!("By country (now {now})"),
+        "Imperial".into(),
+        "Metric".into(),
+    ];
+    if quick_units(u) == 3 {
+        v.push("Your own mix".into());
+    }
+    v
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
-    /// None = automatic by country, Some(true) = imperial.
-    pub units: Option<bool>,
+    /// None = automatic by country.
+    pub units: Option<Units>,
     /// Where forecasts for US places come from.
     pub us_source: Source,
     /// None = automatic, Some(true) = 12-hour.
@@ -221,7 +267,7 @@ impl Settings {
         let flag = |k: &str, def: bool| get(k).map(|v| v == "true").unwrap_or(def);
         let num = |k: &str, def: u32| get(k).and_then(|v| v.parse().ok()).unwrap_or(def);
         Settings {
-            units: cfg.units.as_deref().map(|u| u == "imperial"),
+            units: Units::from_config(cfg),
             us_source: cfg
                 .us_source
                 .as_deref()
@@ -279,13 +325,7 @@ impl Settings {
     }
 
     pub fn store(&self, cfg: &mut Config) {
-        cfg.units = self.units.map(|i| {
-            if i {
-                "imperial".into()
-            } else {
-                "metric".into()
-            }
-        });
+        Units::store(self.units, cfg);
         // The default is not written, so it stays out of untouched files.
         cfg.us_source =
             (self.us_source != Source::default()).then(|| self.us_source.key().to_string());
@@ -429,7 +469,7 @@ impl Dialog {
                 let (scr, _) = ui.allocate_exact_size(screen.size(), Sense::click());
                 ui.painter().rect_filled(scr, 0, rgba(0x000000, 70));
                 let size = Vec2::new(
-                    660.0_f32.min(scr.width() - 20.0),
+                    690.0_f32.min(scr.width() - 20.0),
                     566.0_f32.min(scr.height() - 20.0),
                 );
                 let r = Rect::from_center_size(scr.center(), size);
@@ -443,9 +483,17 @@ impl Dialog {
                         } else {
                             "Settings"
                         },
+                        Id::new("dlg-close"),
                     )
                 } else {
-                    dialog_frame(ui, r, th, "Settings")
+                    dialog_frame(
+                        ui,
+                        r,
+                        th,
+                        "Settings",
+                        |p, c| draw::draw_icon(p, c, 16.0, Icon::Gear, th.title_mid()),
+                        Id::new("dlg-close"),
+                    )
                 };
                 if close {
                     actions.push(Action::Cancel);
@@ -456,6 +504,7 @@ impl Dialog {
                 // Tabs
                 let names = [
                     "General",
+                    "Appearance",
                     "Locations",
                     "Notifications",
                     "Sounds",
@@ -463,6 +512,12 @@ impl Dialog {
                     "Updates",
                 ];
                 let tab_y = client.top() + 10.0;
+                // All tabs fit in one row, whatever the font.
+                let labels: f32 = names
+                    .iter()
+                    .map(|n| draw::text_width(&p, n, 12.5, true) + 1.0)
+                    .sum();
+                let pad = ((client.width() - 24.0 - labels) / names.len() as f32).clamp(8.0, 24.0);
                 let page = Rect::from_min_max(
                     Pos2::new(client.left() + 10.0, tab_y + 23.0),
                     Pos2::new(client.right() - 10.0, client.bottom() - 46.0),
@@ -473,7 +528,7 @@ impl Dialog {
                     // Big Sur segmented control: white selection pill on a grey track.
                     let total: f32 = names
                         .iter()
-                        .map(|n| draw::text_width(&p, n, 12.5, true) + 25.0)
+                        .map(|n| draw::text_width(&p, n, 12.5, true) + pad + 1.0)
                         .sum();
                     p.rect_filled(
                         Rect::from_min_size(
@@ -486,7 +541,7 @@ impl Dialog {
                 }
                 let mut sel = None;
                 for (i, n) in names.iter().enumerate() {
-                    let w = draw::text_width(&p, n, 12.5, true) + 24.0;
+                    let w = draw::text_width(&p, n, 12.5, true) + pad;
                     let tr = Rect::from_min_size(Pos2::new(x, tab_y + 1.0), Vec2::new(w, 22.0));
                     if i != self.tab
                         && draw::tab(ui, tr, Id::new(("set-tab", i)), n, false, th).clicked()
@@ -510,11 +565,12 @@ impl Dialog {
                 }
                 let inner = page.shrink(14.0);
                 match self.tab {
-                    0 => self.general(ui, inner, th, themes),
-                    1 => self.locations(ui, inner, th, current, &mut actions),
-                    2 => self.notifications(ui, inner, th, &mut actions),
-                    3 => self.sounds(ui, inner, th, &mut actions),
-                    4 => self.natural_events(ui, inner, th),
+                    TAB_GENERAL => self.general(ui, inner, th, current),
+                    TAB_APPEARANCE => self.appearance(ui, inner, th, themes, current),
+                    TAB_LOCATIONS => self.locations(ui, inner, th, current, &mut actions),
+                    3 => self.notifications(ui, inner, th, &mut actions),
+                    4 => self.sounds(ui, inner, th, &mut actions),
+                    5 => self.natural_events(ui, inner, th),
                     _ => self.updates(ui, inner, th, &mut actions),
                 }
 
@@ -560,204 +616,300 @@ impl Dialog {
         actions
     }
 
-    fn general(&mut self, ui: &mut Ui, r: Rect, th: &Theme, themes: &[std::rc::Rc<Theme>]) {
+    /// Units that "Automatic" stands for: by the country of the place shown,
+    /// else of the home location.
+    fn auto_units(&self, current: Option<&Favorite>) -> Units {
+        let place = current.or(self.home.as_ref());
+        Units::preset(weather::location::imperial_country(
+            place.and_then(|p| p.country_code.as_deref()),
+        ))
+    }
+
+    fn general(&mut self, ui: &mut Ui, r: Rect, th: &Theme, current: Option<&Favorite>) {
         let p = ui.painter().clone();
+        let auto = self.auto_units(current);
         let d = &mut self.draft;
-        let w = r.width() - 24.0;
-        let (w1, w2, w3) = (w * 0.32, w * 0.31, w * 0.37);
-        let g1 = group(
-            &p,
-            Rect::from_min_size(r.min, Vec2::new(w1, 92.0)),
-            "Units",
-            th,
-        );
-        for (i, (label, v)) in [
-            ("Automatic (by country)", None),
-            ("Imperial (°F, mph, in)", Some(true)),
-            ("Metric (°C, km/h, mm)", Some(false)),
-        ]
-        .iter()
-        .enumerate()
-        {
-            if draw::radio(
-                ui,
-                g1.min + Vec2::new(0.0, i as f32 * 21.0),
-                Id::new(("units", i)),
-                label,
-                d.units == *v,
-                th,
-            ) {
-                d.units = *v;
-            }
-        }
-        let g2 = group(
-            &p,
-            Rect::from_min_size(r.min + Vec2::new(w1 + 12.0, 0.0), Vec2::new(w2, 92.0)),
-            "Clock",
-            th,
-        );
-        for (i, (label, v)) in [
-            ("Automatic (by units)", None),
-            ("12-hour (3:00 PM)", Some(true)),
-            ("24-hour (15:00)", Some(false)),
-        ]
-        .iter()
-        .enumerate()
-        {
-            if draw::radio(
-                ui,
-                g2.min + Vec2::new(0.0, i as f32 * 21.0),
-                Id::new(("clock", i)),
-                label,
-                d.clock12 == *v,
-                th,
-            ) {
-                d.clock12 = *v;
-            }
-        }
-        let g5 = group(
-            &p,
-            Rect::from_min_size(r.min + Vec2::new(w1 + w2 + 24.0, 0.0), Vec2::new(w3, 92.0)),
-            "US forecasts from",
-            th,
-        );
-        crate::glossary::zone(g5, "us_source");
-        for (i, s) in [Source::OpenMeteo, Source::Nws].iter().enumerate() {
-            if draw::radio(
-                ui,
-                g5.min + Vec2::new(0.0, i as f32 * 21.0),
-                Id::new(("us-source", i)),
-                s.name(),
-                d.us_source == *s,
-                th,
-            ) {
-                d.us_source = *s;
-            }
-        }
-        let g3 = group(
-            &p,
-            Rect::from_min_size(r.min + Vec2::new(0.0, 104.0), Vec2::new(r.width(), 56.0)),
-            "Automatic refresh",
-            th,
-        );
-        let mut x = g3.left();
-        for (i, (label, v)) in [
-            ("Off", 0),
-            ("5 min", 5),
-            ("10 min", 10),
-            ("15 min", 15),
-            ("30 min", 30),
-            ("1 hour", 60),
-        ]
-        .iter()
-        .enumerate()
-        {
-            if draw::radio(
-                ui,
-                Pos2::new(x, g3.top()),
-                Id::new(("refresh", i)),
-                label,
-                d.refresh_mins == *v,
-                th,
-            ) {
-                d.refresh_mins = *v;
-            }
-            x += draw::text_width(&p, label, 12.5, false) + 40.0;
-        }
-        let g4 = group(
-            &p,
-            Rect::from_min_size(r.min + Vec2::new(0.0, 172.0), Vec2::new(r.width(), 176.0)),
-            "Theme",
-            th,
-        );
-        // One column per style group present on this platform, in theme order.
-        let mut groups: Vec<&str> = Vec::new();
-        for t in themes {
-            if !groups.contains(&t.group) {
-                groups.push(t.group);
-            }
-        }
-        let col_w = g4.width() / groups.len().max(1) as f32;
-        let short = |g: &str| match g {
-            "XP" => "Windows XP",
-            "Aero" => "Windows Vista / 7",
-            "Classic" => "Windows 95",
-            "MacClassic" => "Classic Mac OS",
-            "MacOSX" => "Mac OS X",
-            "MacModern" => "Modern macOS",
-            "Holiday" => "Holiday",
-            "System" => "System",
-            _ => "TV broadcast",
-        };
-        for (c, gid) in groups.iter().enumerate() {
-            let gname = short(gid);
-            let cx = g4.left() + c as f32 * col_w;
+        const ROW: f32 = 30.0;
+        // A label with a drop-down list; `x`, `y` is the top left corner.
+        let mut pick = |x: f32,
+                        y: f32,
+                        label: &str,
+                        lw: f32,
+                        w: f32,
+                        id: &str,
+                        items: &[&str],
+                        sel: &mut usize|
+         -> bool {
             text(
                 &p,
-                Pos2::new(cx, g4.top()),
-                Align2::LEFT_TOP,
-                gname,
-                12.0,
-                th_accent(th),
-                true,
+                Pos2::new(x, y + 11.0),
+                Align2::LEFT_CENTER,
+                label,
+                12.5,
+                fg(th),
+                false,
                 th.shadow,
             );
-            let mut y = g4.top() + 18.0;
-            for (i, t) in themes.iter().enumerate().filter(|(_, t)| t.group == *gid) {
-                let label = t
-                    .name
-                    .replace("Classic 95 ", "")
-                    .replace("Local Forecast ", "Forecast ");
-                let label = draw::fit(&p, &label, 12.5, false, col_w - 26.0);
-                if draw::radio(
-                    ui,
-                    Pos2::new(cx, y),
-                    Id::new(("theme-r", i)),
-                    &label,
-                    self.theme == i,
-                    th,
-                ) {
-                    self.theme = i;
-                }
-                y += 19.0;
+            let q = Rect::from_min_size(Pos2::new(x + lw, y), Vec2::new(w, 22.0));
+            draw::dropdown(ui, q, Id::new(("general", id.to_string())), items, sel, th)
+        };
+
+        // ---- units
+        let g = group(
+            &p,
+            Rect::from_min_size(r.min, Vec2::new(r.width(), 4.0 * ROW + 32.0)),
+            "Units of measurement",
+            th,
+        );
+        let mut quick = quick_units(d.units);
+        let labels = quick_unit_labels(d.units, auto);
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        if pick(
+            g.left(),
+            g.top(),
+            "Quick select:",
+            106.0,
+            240.0,
+            "units",
+            &labels,
+            &mut quick,
+        ) {
+            d.units = match quick {
+                0 => None,
+                1 => Some(Units::IMPERIAL),
+                2 => Some(Units::METRIC),
+                _ => d.units,
+            };
+        }
+        let half = (g.width() + 14.0) / 2.0;
+        let shown = d.units.unwrap_or(auto);
+        for (k, kind) in units::KINDS.iter().enumerate() {
+            let items: Vec<&str> = kind.choices.iter().map(|c| c.1).collect();
+            let mut i = shown.get(k);
+            let x = g.left() + (k % 2) as f32 * half;
+            let y = g.top() + (1 + k / 2) as f32 * ROW;
+            let w = half - 14.0 - 106.0;
+            if pick(
+                x,
+                y,
+                &format!("{}:", kind.title),
+                106.0,
+                w,
+                kind.key,
+                &items,
+                &mut i,
+            ) {
+                let mut u = shown;
+                u.set(k, i);
+                d.units = Some(u);
             }
         }
-        let y = g4.bottom() + 22.0;
+
+        // ---- time and forecast
+        let g2 = group(
+            &p,
+            Rect::from_min_size(
+                Pos2::new(r.left(), r.top() + 4.0 * ROW + 46.0),
+                Vec2::new(r.width(), 4.0 * ROW + 32.0),
+            ),
+            "Time and forecast",
+            th,
+        );
+        let (lw, w) = (190.0, 250.0);
+        let clocks = [None, Some(true), Some(false)];
+        let mut i = clocks.iter().position(|c| *c == d.clock12).unwrap_or(0);
+        if pick(
+            g2.left(),
+            g2.top(),
+            "Clock:",
+            lw,
+            w,
+            "clock",
+            &[
+                "Automatic (by temperature unit)",
+                "12-hour (3:00 PM)",
+                "24-hour (15:00)",
+            ],
+            &mut i,
+        ) {
+            d.clock12 = clocks[i];
+        }
+        let sources = [Source::OpenMeteo, Source::Nws];
+        let mut i = sources.iter().position(|s| *s == d.us_source).unwrap_or(0);
+        let y = g2.top() + ROW;
+        crate::glossary::zone(
+            Rect::from_min_size(Pos2::new(g2.left(), y), Vec2::new(lw, 22.0)),
+            "us_source",
+        );
+        if pick(
+            g2.left(),
+            y,
+            "US forecasts from:",
+            lw,
+            w,
+            "us-source",
+            &sources.map(Source::name),
+            &mut i,
+        ) {
+            d.us_source = sources[i];
+        }
+        let mut i = REFRESH
+            .iter()
+            .position(|r| r.0 == d.refresh_mins)
+            .unwrap_or(3);
+        if pick(
+            g2.left(),
+            g2.top() + 2.0 * ROW,
+            "Refresh the forecast:",
+            lw,
+            w,
+            "refresh",
+            &REFRESH.map(|r| r.1),
+            &mut i,
+        ) {
+            d.refresh_mins = REFRESH[i].0;
+        }
+        let mut i = Startup::ALL
+            .iter()
+            .position(|s| *s == d.startup)
+            .unwrap_or(0);
+        if pick(
+            g2.left(),
+            g2.top() + 3.0 * ROW,
+            "When the app starts, open:",
+            lw,
+            w,
+            "startup",
+            &Startup::ALL.map(Startup::label),
+            &mut i,
+        ) {
+            d.startup = Startup::ALL[i];
+        }
         draw::checkbox(
             ui,
-            Pos2::new(r.left(), y),
+            Pos2::new(r.left(), r.top() + 8.0 * ROW + 92.0),
             Id::new("tooltips"),
             "Explain weather terms when you hover over them (tooltips)",
             &mut self.draft.tooltips,
             th,
         );
-        let label = "When the app starts, open:";
-        let row = Rect::from_min_size(Pos2::new(r.left(), y + 22.0), Vec2::new(r.width(), 22.0));
-        text(
+    }
+
+    /// Theme list with a live preview. The app itself changes only on Apply
+    /// or OK.
+    fn appearance(
+        &mut self,
+        ui: &mut Ui,
+        r: Rect,
+        th: &Theme,
+        themes: &[std::rc::Rc<Theme>],
+        current: Option<&Favorite>,
+    ) {
+        let p = ui.painter().clone();
+        let tc = fg(th);
+        // Rows of the list: a heading before each group of themes.
+        let mut rows = Vec::new();
+        let mut index = Vec::new();
+        let mut last = "";
+        let mut sel = 0;
+        for (i, t) in themes.iter().enumerate() {
+            if t.group != last {
+                last = t.group;
+                rows.push(DropRow::Heading(crate::theme::group_label(t.group)));
+                index.push(None);
+            }
+            if i == self.theme {
+                sel = rows.len();
+            }
+            rows.push(DropRow::Swatch(t.name, &t.title));
+            index.push(Some(i));
+        }
+        let lab = text(
             &p,
-            row.left_center(),
+            r.min + Vec2::new(0.0, 12.0),
             Align2::LEFT_CENTER,
-            label,
+            "Theme:",
             12.5,
-            fg(th),
+            tc,
             false,
             th.shadow,
         );
-        let x = row.left() + draw::text_width(&p, label, 12.5, false) + 10.0;
-        let mut pick = Startup::ALL
-            .iter()
-            .position(|s| *s == self.draft.startup)
-            .unwrap_or(0);
-        if draw::dropdown(
-            ui,
-            Rect::from_min_size(Pos2::new(x, row.top()), Vec2::new(170.0, 22.0)),
-            Id::new("startup"),
-            &Startup::ALL.map(Startup::label),
-            &mut pick,
-            th,
-        ) {
-            self.draft.startup = Startup::ALL[pick];
+        let q = Rect::from_min_size(
+            Pos2::new(lab.right() + 10.0, r.top()),
+            Vec2::new(270.0, 24.0),
+        );
+        if draw::dropdown_rows(ui, q, Id::new("theme-pick"), &rows, &mut sel, th) {
+            if let Some(Some(i)) = index.get(sel) {
+                self.theme = *i;
+            }
         }
+        let Some(t) = themes.get(self.theme) else {
+            return;
+        };
+        let system = t.id == crate::theme::SYSTEM;
+        if system {
+            text(
+                &p,
+                Pos2::new(q.right() + 12.0, q.center().y),
+                Align2::LEFT_CENTER,
+                "The app restarts to apply this.",
+                12.0,
+                th_accent(th),
+                true,
+                th.shadow,
+            );
+        }
+        let mut y = q.bottom() + 9.0;
+        for line in
+            crate::views::wrap_lines(&p, crate::theme::describe(t.id), 12.0, false, r.width(), 2)
+        {
+            text(
+                &p,
+                Pos2::new(r.left(), y),
+                Align2::LEFT_TOP,
+                &line,
+                12.0,
+                tc,
+                false,
+                th.shadow,
+            );
+            y += 16.0;
+        }
+        let strip_h = 68.0;
+        let top = q.bottom() + 9.0 + 2.0 * 16.0 + 8.0;
+        let strip = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - strip_h), r.max);
+        let win = Rect::from_min_max(
+            Pos2::new(r.left(), top),
+            Pos2::new(r.right(), strip.top() - 27.0),
+        );
+        let shown = if system {
+            let dark = match self.draft.appearance {
+                Appearance::Dark => true,
+                Appearance::Light => false,
+                Appearance::Auto => ui.ctx().system_theme() == Some(egui::Theme::Dark),
+            };
+            std::rc::Rc::new(crate::theme::system(dark, hex(0x2F7CF6)))
+        } else {
+            t.clone()
+        };
+        let units = self.draft.units.unwrap_or(self.auto_units(current));
+        let opts = preview::Options {
+            mac: self.mac_platform,
+            units,
+            clock12: self.draft.clock12.unwrap_or(units.fahrenheit()),
+        };
+        preview::window(ui, win, &shown, &opts);
+        text(
+            &p,
+            Pos2::new(r.left(), strip.top() - 11.0),
+            Align2::LEFT_CENTER,
+            "Weather icons in this theme:",
+            12.0,
+            tc,
+            false,
+            th.shadow,
+        );
+        preview::icon_strip(ui, strip, &shown);
     }
 
     fn locations(
@@ -1615,7 +1767,7 @@ fn group(p: &egui::Painter, rect: Rect, title: &str, th: &Theme) -> Rect {
 }
 
 /// Mac-style dialog window: traffic-light close button, centred title.
-fn mac_dialog_frame(ui: &mut Ui, r: Rect, th: &Theme, title: &str) -> (Rect, bool) {
+pub fn mac_dialog_frame(ui: &mut Ui, r: Rect, th: &Theme, title: &str, id: Id) -> (Rect, bool) {
     use crate::theme::Mac;
     let p = ui.painter().clone();
     let era = th.mac;
@@ -1705,9 +1857,9 @@ fn mac_dialog_frame(ui: &mut Ui, r: Rect, th: &Theme, title: &str) -> (Rect, boo
         Vec2::splat(13.0),
     );
     let close = if era == Some(Mac::Platinum) {
-        draw::caption_button(ui, cr, Id::new("dlg-close"), Caption::Close, th).clicked()
+        draw::caption_button(ui, cr, id, Caption::Close, th).clicked()
     } else {
-        let resp = ui.interact(cr, Id::new("dlg-close"), Sense::click());
+        let resp = ui.interact(cr, id, Sense::click());
         let glossy = era
             .map(|m| matches!(m, Mac::Aqua | Mac::Leopard))
             .unwrap_or(true);
@@ -1732,7 +1884,14 @@ fn mac_dialog_frame(ui: &mut Ui, r: Rect, th: &Theme, title: &str) -> (Rect, boo
 }
 
 /// Small themed window frame for dialogs. Returns (client rect, close clicked).
-fn dialog_frame(ui: &mut Ui, r: Rect, th: &Theme, title: &str) -> (Rect, bool) {
+pub fn dialog_frame(
+    ui: &mut Ui,
+    r: Rect,
+    th: &Theme,
+    title: &str,
+    icon: impl FnOnce(&egui::Painter, Pos2),
+    id: Id,
+) -> (Rect, bool) {
     let p = ui.painter().clone();
     p.rect_filled(
         r.translate(Vec2::new(5.0, 6.0)),
@@ -1797,13 +1956,7 @@ fn dialog_frame(ui: &mut Ui, r: Rect, th: &Theme, title: &str) -> (Rect, bool) {
         _ if th.id == "xp-silver" => None,
         _ => Some(mix(th.title_mid(), Color32::BLACK, 0.45)),
     };
-    draw::draw_icon(
-        &p,
-        Pos2::new(title_r.left() + 14.0, title_r.center().y),
-        16.0,
-        Icon::Gear,
-        th.title_mid(),
-    );
+    icon(&p, Pos2::new(title_r.left() + 14.0, title_r.center().y));
     if th.style == Style::Aero {
         draw::glow_text(
             &p,
@@ -1841,7 +1994,7 @@ fn dialog_frame(ui: &mut Ui, r: Rect, th: &Theme, title: &str) -> (Rect, bool) {
         ),
         bs,
     );
-    let close = draw::caption_button(ui, cr, Id::new("dlg-close"), Caption::Close, th).clicked();
+    let close = draw::caption_button(ui, cr, id, Caption::Close, th).clicked();
     (client, close)
 }
 
