@@ -23,6 +23,9 @@ use weather::location::{imperial_country, maybe_us, resolve_query, Location};
 /// wake up (egui: request a repaint).
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// How long to show why "My location" failed.
+const LOCATE_ERROR: Duration = Duration::from_secs(20);
+
 /// What "My location" was pressed for.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum LocateFor {
@@ -77,6 +80,8 @@ pub struct Core {
     /// Where the computer is, once "My location" has found it.
     pub position: Option<Position>,
     locating: Option<(Receiver<Result<Position, String>>, LocateFor)>,
+    /// `error` is about "My location"; it goes away by itself.
+    locate_failed: bool,
     pub loading_since: Option<Instant>,
     pub last_fetch: Option<Instant>,
     pub error: Option<(String, Instant)>,
@@ -135,6 +140,7 @@ impl Core {
             rx: None,
             position: None,
             locating: None,
+            locate_failed: false,
             loading_since: None,
             last_fetch: None,
             error: None,
@@ -308,6 +314,7 @@ impl Core {
     /// there (`Update::show_position`). Call on the main thread.
     pub fn locate(&mut self, why: LocateFor) {
         self.error = None;
+        self.locate_failed = false;
         if let Some((_, w)) = &mut self.locating {
             // Already looking: just change what happens next.
             *w = why;
@@ -347,7 +354,11 @@ impl Core {
                     LocateFor::Map => up.show_position = true,
                 }
             }
-            Err(e) => self.error = Some((e, Instant::now())),
+            Err(e) => {
+                self.error = Some((e, Instant::now()));
+                self.locate_failed = true;
+                up.error_changed = true;
+            }
         }
     }
 
@@ -451,7 +462,10 @@ impl Core {
                 match res {
                     Ok(d) => {
                         self.query = d.loc.name.clone();
-                        self.error = None;
+                        // A refresh in the background says nothing about the location.
+                        if !self.locate_failed {
+                            self.error = None;
+                        }
                         up.notes = self.watcher.check(&d, &self.settings);
                         self.data = Some(d);
                         up.data_changed = true;
@@ -466,14 +480,26 @@ impl Core {
                     }
                     Err(e) => {
                         self.error = Some((e.replace(" (try --search)", ""), Instant::now()));
+                        self.locate_failed = false;
                     }
                 }
                 up.error_changed = true;
             }
         }
+        if self.locate_failed
+            && self
+                .error
+                .as_ref()
+                .is_none_or(|(_, at)| at.elapsed() > LOCATE_ERROR)
+        {
+            self.locate_failed = false;
+            self.error = None;
+            up.error_changed = true;
+        }
         // Automatic refresh
         let refresh = self.settings.refresh_mins;
         if refresh > 0
+            && !self.locate_failed
             && self.rx.is_none()
             && self.data.is_some()
             && self

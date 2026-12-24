@@ -117,10 +117,29 @@ locate_real() {
     cp "$EXE" "$app/Contents/MacOS/weather-gui"
     sed "s/__VERSION__/0.0.0/g" "$(dirname "$0")/macos/Info.plist" > "$app/Contents/Info.plist"
     codesign --force --sign - "$app"
+    # Hosted runners have location services switched off.
+    sudo -n defaults write /var/db/locationd/Library/Preferences/ByHost/com.apple.locationd \
+      LocationServicesEnabled -int 1
+    sudo -n chown -R _locationd:_locationd /var/db/locationd/Library/Preferences/ByHost
+    sudo -n launchctl kickstart -k system/com.apple.locationd
+    sleep 5
     open -n "$app" --stderr "$PWD/$log" --env WEATHER_DEBUG=1 --env WEATHER_LOCATE=weather
     sleep 14
     full_screen locate-real-asked-screen
-    sleep 55
+    osascript -e 'tell application "System Events"
+      repeat with p in (every process whose name contains "Location" or name contains "UserNotification")
+        repeat with w in windows of p
+          log (name of p) & ": " & (name of buttons of w as string)
+          repeat with b in buttons of w
+            if name of b is in {"Allow", "OK", "Allow While Using App", "Allow Once"} then
+              click b
+              exit repeat
+            end if
+          end repeat
+        end repeat
+      end repeat
+    end tell' 2>&1 | sed 's/^/prompt: /'
+    sleep 45
   else
     WEATHER_DEBUG=1 WEATHER_LOCATE=weather "$EXE" > "$log" 2>&1 &
     sleep 14
