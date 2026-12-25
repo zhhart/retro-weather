@@ -1,0 +1,40 @@
+#include <os2.h>
+#include "weatherpm.h"
+
+MENU ID_MAIN
+BEGIN
+    SUBMENU "~Weather", 100
+    BEGIN
+        MENUITEM "~Find a place\tCtrl+F", CMD_FIND
+        MENUITEM "~Refresh\tF5", CMD_REFRESH
+        MENUITEM SEPARATOR
+        MENUITEM "E~xit\tF3", CMD_EXIT
+    END
+    SUBMENU "~View", 109
+    BEGIN
+        MENUITEM "~Overview\tCtrl+1", 110
+        MENUITEM "~Hourly\tCtrl+2", 111
+        MENUITEM "~10 Days\tCtrl+3", 112
+        MENUITEM "~Alerts\tCtrl+4", 113
+        MENUITEM "~Places\tCtrl+5", 114
+        MENUITEM "~Settings\tCtrl+6", 115
+    END
+    SUBMENU "~Help", 119
+    BEGIN
+        MENUITEM "~About...", CMD_ABOUT
+    END
+END
+
+ACCELTABLE ID_MAIN
+BEGIN
+    VK_F5, CMD_REFRESH, VIRTUALKEY
+    VK_F3, CMD_EXIT, VIRTUALKEY
+    "f", CMD_FIND, CHAR, CONTROL
+    "F", CMD_FIND, CHAR, CONTROL
+    "1", 110, CHAR, CONTROL
+    "2", 111, CHAR, CONTROL
+    "3", 112, CHAR, CONTROL
+    "4", 113, CHAR, CONTROL
+    "5", 114, CHAR, CONTROL
+    "6", 115, CHAR, CONTROL
+END

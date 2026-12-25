@@ -30,6 +30,19 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo test --release
 
+  # The separate C version. Not part of releases until it has been tried on ArcaOS.
+  arcaos:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh os2/tests/run.sh
+      - run: sh os2/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weather-arcaos
+          path: os2/build/Weather-ArcaOS-*.zip
+          if-no-files-found: error
+
   macos:
     runs-on: macos-latest
     steps:

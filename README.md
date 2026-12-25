@@ -8,6 +8,8 @@ A lightweight weather app written in Rust, in two forms that share one data laye
 
 No API key or account needed.
 
+There is also a separate, smaller version in C for [ArcaOS and OS/2](os2/README.md).
+
 ![System look on Windows 11](screenshots/system-windows-overview.png)
 
 ## Desktop app (`weather-gui`)

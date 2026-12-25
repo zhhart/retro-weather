@@ -1,2 +1,4 @@
 target/
 dist/
+os2/build/
+__pycache__/

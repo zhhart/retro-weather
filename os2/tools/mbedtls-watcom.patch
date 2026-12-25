@@ -1,0 +1,31 @@
+diff --git a/library/asn1parse.c b/library/asn1parse.c
+index e33fdf7..170129f 100644
+--- a/library/asn1parse.c
++++ b/library/asn1parse.c
+@@ -341,7 +341,9 @@ int mbedtls_asn1_get_sequence_of(unsigned char **p,
+                                  mbedtls_asn1_sequence *cur,
+                                  int tag)
+ {
+-    asn1_get_sequence_of_cb_ctx_t cb_ctx = { tag, cur };
++    asn1_get_sequence_of_cb_ctx_t cb_ctx;
++    cb_ctx.tag = tag;
++    cb_ctx.cur = cur;
+     memset(cur, 0, sizeof(mbedtls_asn1_sequence));
+     return mbedtls_asn1_traverse_sequence_of(
+         p, end, 0xFF, tag, 0, 0,
+diff --git a/library/bignum.c b/library/bignum.c
+index f6b8f99..5a6e1f6 100644
+--- a/library/bignum.c
++++ b/library/bignum.c
+@@ -86,8 +86,10 @@ int mbedtls_mpi_lt_mpi_ct(const mbedtls_mpi *X,
+      */
+ 
+     /* This array is used to conditionally swap the pointers in const time */
+-    void * const p[2] = { X->p, Y->p };
++    void *p[2];
+     size_t i = mbedtls_ct_size_if_else_0(X_is_negative, 1);
++    p[0] = X->p;
++    p[1] = Y->p;
+     mbedtls_ct_condition_t lt = mbedtls_mpi_core_lt_ct(p[i], p[i ^ 1], X->n);
+ 
+     /*
