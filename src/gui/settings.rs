@@ -3,6 +3,7 @@
 use crate::draw::{self, text, Btn, Caption, DropRow, Icon};
 use crate::notify::{self, SoundKind};
 use crate::preview;
+use crate::scene::LightsHold;
 use crate::theme::{hex, mix, rgba, Scene, Style, Theme};
 use crate::updates::{self, UpdateMode};
 use eframe::egui::{
@@ -211,6 +212,8 @@ pub struct Settings {
     pub appearance: Appearance,
     /// System theme: animated holiday scene (shown only in season).
     pub holiday_scene: Option<Scene>,
+    /// The front yard's light switch, while it overrides the schedule.
+    pub yard_lights: Option<LightsHold>,
     /// New releases from GitHub.
     pub updates: UpdateMode,
 }
@@ -255,6 +258,7 @@ impl Default for Settings {
             radar_opacity: 84,
             appearance: Appearance::Auto,
             holiday_scene: None,
+            yard_lights: None,
             updates: UpdateMode::Auto,
         }
     }
@@ -320,6 +324,7 @@ impl Settings {
             holiday_scene: get("holiday_scene")
                 .and_then(|v| SCENES.iter().find(|s| s.1 == v))
                 .and_then(|s| s.0),
+            yard_lights: get("yard_lights").and_then(LightsHold::parse),
             updates: get("updates").map(UpdateMode::parse).unwrap_or(d.updates),
         }
     }
@@ -333,6 +338,7 @@ impl Settings {
             .clock12
             .map(|c| if c { "12".into() } else { "24".into() });
         cfg.extra.remove("gui.open_home");
+        cfg.extra.remove("gui.yard_lights");
         let mut put = |k: &str, v: String| {
             cfg.extra.insert(format!("gui.{k}"), v);
         };
@@ -370,6 +376,9 @@ impl Settings {
                 .unwrap_or("off")
                 .to_string(),
         );
+        if let Some(h) = self.yard_lights {
+            put("yard_lights", h.encode());
+        }
         put("updates", self.updates.id().to_string());
     }
 

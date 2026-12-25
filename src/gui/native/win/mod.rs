@@ -104,7 +104,7 @@ pub struct View {
     brushes: HashMap<u32, HBRUSH>,
     bitmaps: HashMap<u64, Bmp>,
     canvases: HashMap<isize, Bmp>,
-    cursor: PCWSTR,
+    cursors: HashMap<isize, PCWSTR>,
     tables: HashMap<isize, TableView>,
     side: Side,
     bar: Bar,
@@ -1161,7 +1161,7 @@ impl Gui {
             brushes: HashMap::new(),
             bitmaps: HashMap::new(),
             canvases: HashMap::new(),
-            cursor: IDC_ARROW,
+            cursors: HashMap::new(),
             tables: HashMap::new(),
             side: Side::default(),
             bar: Bar::default(),
@@ -1468,7 +1468,7 @@ impl Gui {
         }
         for (id, hwnd, s) in todo {
             let (img, fx) = self.shell.canvas_frame(id, s);
-            let cursor = if id == CanvasId::Map {
+            let cursor = if id != CanvasId::HourlyChart {
                 use eframe::egui::CursorIcon as C;
                 Some(match self.shell.canvas_cursor(id) {
                     C::Grab | C::PointingHand => IDC_HAND,
@@ -1481,7 +1481,7 @@ impl Gui {
             with_view(|v| {
                 v.canvases.insert(hwnd, bitmap(&img, None));
                 if let Some(c) = cursor {
-                    v.cursor = c;
+                    v.cursors.insert(hwnd, c);
                 }
             });
             unsafe { InvalidateRect(h(hwnd), null(), 0) };

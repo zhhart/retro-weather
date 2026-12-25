@@ -66,6 +66,7 @@ struct App {
     #[cfg(feature = "alloc-stats")]
     stats: (Instant, u64, usize),
     start: Instant,
+    inflatable: scene::Inflatable,
     /// Why the native System look could not start (None if it can).
     native_error: Option<String>,
 }
@@ -118,6 +119,7 @@ impl App {
             #[cfg(feature = "alloc-stats")]
             stats: (Instant::now(), 0, 0),
             start: Instant::now(),
+            inflatable: Default::default(),
             native_error,
         };
         if let Some(e) = &app.native_error {
@@ -2256,15 +2258,24 @@ impl eframe::App for App {
                     let banner = Rect::from_min_size(main.min, Vec2::new(main.width(), bh));
                     let t = self.start.elapsed().as_secs_f32();
                     let frame = self.th().frame;
-                    scene::show(
+                    let clock12 = self.core.clock12();
+                    let used = scene::show(
                         ui,
                         banner,
                         kind,
                         self.core.data.as_ref(),
                         t,
-                        self.core.clock12(),
+                        clock12,
                         frame,
+                        Some(scene::Yard {
+                            hold: &mut self.core.settings.yard_lights,
+                            inflatable: &mut self.inflatable,
+                            still: false,
+                        }),
                     );
+                    if used {
+                        self.core.save_settings();
+                    }
                     main.min.y = banner.bottom() + 8.0;
                     // Ambient animation: ~20 fps focused, ~10 fps in the
                     // background, nothing while minimised.

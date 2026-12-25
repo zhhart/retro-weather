@@ -1895,7 +1895,7 @@ impl Gui {
             let id = c.ivars().id;
             let (img, fx) = self.shell.canvas_frame(id, s);
             c.set_image(make_image(&img));
-            if id == CanvasId::Map {
+            if id != CanvasId::HourlyChart {
                 use eframe::egui::CursorIcon as C;
                 c.ivars().cursor.set(match self.shell.canvas_cursor(id) {
                     C::Grab => 1,

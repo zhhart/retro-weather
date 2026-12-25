@@ -209,6 +209,7 @@ pub struct Shell {
     theme_pick: usize,
     preview: Option<(u64, Image)>,
     preview_surface: Surface,
+    inflatable: crate::scene::Inflatable,
     started: Instant,
     last_minute: i64,
     data_stamp: u64,
@@ -264,6 +265,7 @@ impl Shell {
             theme_pick: 0,
             preview: None,
             preview_surface: Surface::new(),
+            inflatable: Default::default(),
             started: Instant::now(),
             last_minute: 0,
             data_stamp: 0,
@@ -512,6 +514,7 @@ impl Shell {
     pub fn canvas_cursor(&self, id: CanvasId) -> eframe::egui::CursorIcon {
         match id {
             CanvasId::Map => self.map_surface.cursor,
+            CanvasId::Scene => self.scene.cursor,
             _ => eframe::egui::CursorIcon::Default,
         }
     }
@@ -522,6 +525,7 @@ impl Shell {
         let scale = self.scale;
         let th = self.th.clone();
         let mut fx = Vec::new();
+        glossary::clear();
         match id {
             CanvasId::Scene => {
                 let scene = self
@@ -536,9 +540,19 @@ impl Shell {
                 };
                 let data = self.core.data.as_ref();
                 let clock12 = self.core.clock12();
+                let yard = crate::scene::Yard {
+                    hold: &mut self.core.settings.yard_lights,
+                    inflatable: &mut self.inflatable,
+                    still: self.look.reduce_motion,
+                };
+                let mut used = false;
                 let img = self.scene.render(size, scale, None, |ui, r| {
-                    crate::scene::show(ui, r, scene, data, t, clock12, Color32::TRANSPARENT);
+                    let none = Color32::TRANSPARENT;
+                    used = crate::scene::show(ui, r, scene, data, t, clock12, none, Some(yard));
                 });
+                if used {
+                    self.save();
+                }
                 (img, fx)
             }
             CanvasId::HourlyChart => {

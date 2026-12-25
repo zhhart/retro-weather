@@ -473,7 +473,7 @@ fn scene(ui: &mut Ui, r: Rect, kind: theme::Scene, th: &Theme, o: &Options) {
         alerts: None,
         fetched_unix: 0.0,
     };
-    crate::scene::show(ui, r, kind, Some(&d), 3.0, o.clock12, th.frame);
+    crate::scene::show(ui, r, kind, Some(&d), 3.0, o.clock12, th.frame, None);
 }
 
 /// The navy sidebar layout of "Weather Desktop 2007".

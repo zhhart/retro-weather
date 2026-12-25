@@ -4,16 +4,136 @@
 //! the location's local time: the sky follows sunrise/sunset (sun, moon phase,
 //! stars, dusk colours), clouds follow cloud cover, and rain, drizzle, snow,
 //! sleet, fog and lightning follow the weather code. Wind sets the drift of
-//! clouds and precipitation. Nothing is stored between frames: particles are
-//! positioned from a hash of their index and the animation clock, so the scene
-//! allocates nothing beyond the shapes it hands to egui.
+//! clouds and precipitation. Particles are positioned from a hash of their
+//! index and the animation clock, so nothing about them is stored between
+//! frames; only the front yard's inflatable remembers how full it is.
 
 use crate::draw::{self, text};
 use crate::theme::{hex, mix, rgba, Scene};
 use crate::views::{self, Data};
-use eframe::egui::{Align2, Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2};
+use eframe::egui::{
+    Align2, Color32, CursorIcon, Id, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2,
+};
 use std::f32::consts::{PI, TAU};
-use weather::util;
+use std::time::Instant;
+use weather::{api::Forecast, util};
+
+// ------------------------------------------------------------- yard lights
+
+/// Hours the yard lights come on before sunset and stay on after sunrise.
+const LIGHTS_MARGIN: f32 = 1.0;
+
+/// Seconds the penguin takes to fill up and to sink down.
+const INFLATE_SECS: f32 = 8.0;
+const DEFLATE_SECS: f32 = 6.0;
+
+/// The switch was used: the lights stay `on` (or off) until this time, when
+/// the schedule would have changed them anyway.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LightsHold {
+    pub on: bool,
+    pub until: f64,
+}
+
+impl LightsHold {
+    pub fn encode(&self) -> String {
+        format!("{}@{:.0}", if self.on { "on" } else { "off" }, self.until)
+    }
+
+    pub fn parse(s: &str) -> Option<LightsHold> {
+        let (on, until) = s.split_once('@')?;
+        Some(LightsHold {
+            on: match on {
+                "on" => true,
+                "off" => false,
+                _ => return None,
+            },
+            until: until.parse().ok()?,
+        })
+    }
+}
+
+/// Whether the schedule has the yard lights on at `unix`: from an hour before
+/// sunset to an hour after sunrise, and all day from December 24 to 26, in
+/// the place's own time.
+fn lights_scheduled(f: &Forecast, unix: f64) -> bool {
+    let local = unix as i64 + f.utc_offset_seconds;
+    let (y, m, d) = util::civil_from_days(local.div_euclid(86400));
+    if m == 12 && (24..=26).contains(&d) {
+        return true;
+    }
+    let tod = local.rem_euclid(86400) as f32 / 3600.0;
+    let date = format!("{y:04}-{m:02}-{d:02}");
+    let di = f
+        .daily
+        .time
+        .iter()
+        .position(|t| *t == date)
+        .unwrap_or_else(|| f.today_index());
+    let (sunrise, sunset) = sun_times(f, di);
+    tod < sunrise + LIGHTS_MARGIN || tod >= sunset - LIGHTS_MARGIN
+}
+
+/// Whether the yard lights are on now, with the switch taken into account.
+fn lights_now(f: &Forecast, hold: Option<LightsHold>, unix: f64) -> bool {
+    match hold {
+        Some(h) if unix < h.until => h.on,
+        _ => lights_scheduled(f, unix),
+    }
+}
+
+/// Use the switch: the other state, held until the schedule's next change.
+fn flip_lights(f: &Forecast, hold: Option<LightsHold>, unix: f64) -> Option<LightsHold> {
+    let on = !lights_now(f, hold, unix);
+    let scheduled = lights_scheduled(f, unix);
+    if on == scheduled {
+        return None;
+    }
+    const STEP: f64 = 300.0;
+    let until = (1..=6 * 288)
+        .map(|k| unix + k as f64 * STEP)
+        .find(|t| lights_scheduled(f, *t) != scheduled)
+        .unwrap_or(unix + 6.0 * 86400.0);
+    Some(LightsHold { on, until })
+}
+
+/// How full the inflatable is, 0 (flat on the lawn) to 1.
+#[derive(Default)]
+pub struct Inflatable {
+    /// Unset until first shown, so the app starts in the right state.
+    level: Option<f32>,
+    at: Option<Instant>,
+    rising: bool,
+}
+
+impl Inflatable {
+    /// Move towards `on`. `still` jumps there (reduced motion).
+    fn step(&mut self, on: bool, still: bool, now: Instant) {
+        let target = if on { 1.0 } else { 0.0 };
+        let dt = self
+            .at
+            .map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32());
+        self.at = Some(now);
+        self.rising = on;
+        let level = match self.level {
+            Some(l) if !still => l,
+            _ => target,
+        };
+        self.level = Some(if on {
+            (level + dt / INFLATE_SECS).min(1.0)
+        } else {
+            (level - dt / DEFLATE_SECS).max(0.0)
+        });
+    }
+}
+
+/// The front yard's switch and inflatable, kept by the app.
+pub struct Yard<'a> {
+    pub hold: &'a mut Option<LightsHold>,
+    pub inflatable: &'a mut Inflatable,
+    /// Skip the filling and sinking (reduced motion).
+    pub still: bool,
+}
 
 // ------------------------------------------------------------ environment
 
@@ -64,6 +184,13 @@ fn hours(iso: Option<&str>) -> Option<f32> {
     Some(h + m / 60.0)
 }
 
+fn sun_times(f: &Forecast, day: usize) -> (f32, f32) {
+    (
+        hours(f.daily.sunrise.get(day).and_then(|v| v.as_deref())).unwrap_or(6.5),
+        hours(f.daily.sunset.get(day).and_then(|v| v.as_deref())).unwrap_or(17.5),
+    )
+}
+
 impl Env {
     fn new(d: Option<&Data>, t: f32) -> Env {
         let now = util::now_unix();
@@ -91,9 +218,7 @@ impl Env {
         let f = &d.f;
         let c = &f.current;
         let tod = ((now as i64 + f.utc_offset_seconds).rem_euclid(86400)) as f32 / 3600.0;
-        let di = f.today_index();
-        let sunrise = hours(f.daily.sunrise.get(di).and_then(|v| v.as_deref())).unwrap_or(6.5);
-        let sunset = hours(f.daily.sunset.get(di).and_then(|v| v.as_deref())).unwrap_or(17.5);
+        let (sunrise, sunset) = sun_times(f, f.today_index());
         let code = c.weather_code.unwrap_or(0.0).round() as i32;
         let mut cloud = (c.cloud_cover.unwrap_or(match code {
             0 => 0.0,
@@ -170,7 +295,7 @@ impl Env {
         (((self.cloud - 0.45).max(0.0) * 1.8) + p).min(0.95)
     }
 
-    /// Christmas lights outside come on around dusk.
+    /// Lights seen through a window, and the porch lamp, come on around dusk.
     fn lights_on(&self) -> bool {
         self.day < 0.85
     }
@@ -585,6 +710,9 @@ fn weather_fx(p: &Painter, r: Rect, e: &Env, u: f32) {
 // ------------------------------------------------------------- entry point
 
 /// Paints the scene into `r` with a caption of the place, time and weather.
+/// The front yard also gets a switch for its lights when `yard` is given.
+/// True when the switch was used.
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut Ui,
     r: Rect,
@@ -593,12 +721,45 @@ pub fn show(
     t: f32,
     clock12: bool,
     frame: Color32,
-) {
+    yard: Option<Yard>,
+) -> bool {
     let e = Env::new(data, t);
+    let now = util::now_unix();
+    let mut yard = yard.filter(|_| scene == Scene::FrontYard);
+    let mut on = data.is_none_or(|d| {
+        let hold = yard.as_ref().and_then(|y| *y.hold);
+        lights_now(&d.f, hold, now)
+    });
+    // The switch sits in the corner across from the caption.
+    let mut used = false;
+    let switch = Rect::from_min_size(
+        Pos2::new(r.right() - 10.0 - 96.0, r.bottom() - 32.0),
+        Vec2::new(96.0, 22.0),
+    );
+    let mut hovered = false;
+    if let (Some(y), Some(d)) = (yard.as_mut(), data) {
+        let resp = ui
+            .interact(switch, Id::new("yard-lights"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        crate::glossary::zone(switch, "yard_lights");
+        hovered = resp.hovered();
+        if resp.clicked() {
+            *y.hold = flip_lights(&d.f, *y.hold, now);
+            on = !on;
+            used = true;
+        }
+    }
+    let (level, rising) = match yard.as_mut() {
+        Some(y) => {
+            y.inflatable.step(on, y.still, Instant::now());
+            (y.inflatable.level.unwrap_or(1.0), y.inflatable.rising)
+        }
+        None => (if on { 1.0 } else { 0.0 }, on),
+    };
     let p = ui.painter_at(r);
     let u = r.height() / 200.0;
     match scene {
-        Scene::FrontYard => front_yard(&p, r, &e, u),
+        Scene::FrontYard => front_yard(&p, r, &e, u, on, level, rising),
         Scene::LivingRoom => living_room(&p, r, &e, u),
         Scene::Fireside => fireside(&p, r, &e, u),
     }
@@ -644,25 +805,60 @@ pub fn show(
             true,
             None,
         );
+        if yard.is_some() {
+            lights_switch(&p, switch, on, hovered);
+        }
     }
+    used
+}
+
+/// "Lights" with a small sliding switch, styled like the caption.
+fn lights_switch(p: &Painter, r: Rect, on: bool, hovered: bool) {
+    p.rect_filled(r, 11.0, rgba(0x000000, if hovered { 175 } else { 120 }));
+    text(
+        p,
+        Pos2::new(r.left() + 11.0, r.center().y),
+        Align2::LEFT_CENTER,
+        "Lights",
+        12.5,
+        Color32::WHITE,
+        true,
+        None,
+    );
+    let track = Rect::from_center_size(
+        Pos2::new(r.right() - 24.0, r.center().y),
+        Vec2::new(28.0, 14.0),
+    );
+    let fill = if on { hex(0x34A853) } else { hex(0x6B7078) };
+    p.rect_filled(track, 7.0, fill);
+    p.rect_stroke(
+        track,
+        7.0,
+        Stroke::new(1.0_f32, rgba(0xFFFFFF, 130)),
+        eframe::egui::StrokeKind::Inside,
+    );
+    let x = if on {
+        track.right() - 7.0
+    } else {
+        track.left() + 7.0
+    };
+    p.circle_filled(Pos2::new(x, track.center().y), 5.0, Color32::WHITE);
 }
 
 // ------------------------------------------------------------- front yard
 
 /// The front of a single-storey ranch house with board-and-batten siding,
 /// a painted-brick wainscot, a porch, a front gable, lights along the eaves,
-/// lit shrubs and an inflatable penguin.
-fn front_yard(p: &Painter, r: Rect, e: &Env, u: f32) {
+/// lit shrubs and an inflatable penguin. `on` lights the Christmas lights and
+/// `level` is how full the penguin is.
+fn front_yard(p: &Painter, r: Rect, e: &Env, u: f32, on: bool, level: f32, rising: bool) {
     let cx = r.center().x;
     let gy = r.top() + 150.0 * u;
     let q = |x: f32, y: f32| Pos2::new(cx + x * u, gy + y * u);
     let rr = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(q(x0, y0), q(x1, y1));
     let o = |c: u32| e.out(hex(c));
-    let lit = if e.lights_on() {
-        (1.0 - e.day).max(0.35)
-    } else {
-        0.0
-    };
+    // Bright enough to see in daylight too.
+    let lit = if on { (1.0 - e.day).max(0.6) } else { 0.0 };
     let half = (r.width() / 2.0) / u + 4.0;
 
     sky(p, r, gy - 40.0 * u, e, u);
@@ -840,7 +1036,8 @@ fn front_yard(p: &Painter, r: Rect, e: &Env, u: f32) {
         o(0x2B2B2B),
     );
     if e.lights_on() {
-        glow(p, pl, 30.0 * u, rgba(0xFFC66B, (lit * 150.0) as u8));
+        let lamp = (1.0 - e.day).max(0.35);
+        glow(p, pl, 30.0 * u, rgba(0xFFC66B, (lamp * 150.0) as u8));
         p.circle_filled(pl, 1.8 * u, hex(0xFFE3A0));
     }
     // Downspout
@@ -1052,105 +1249,134 @@ fn front_yard(p: &Painter, r: Rect, e: &Env, u: f32) {
         lit,
     );
 
-    penguin(p, q(42.0, 6.0), 50.0 * u, e);
+    penguin(p, q(42.0, 6.0), 50.0 * u, e, level, rising);
 
     weather_fx(p, r, e, u);
 }
 
 /// Inflatable penguin with a red bow tie and mittens, swaying and waving.
-fn penguin(p: &Painter, base: Pos2, hh: f32, e: &Env) {
+/// `level` is how full of air it is: 1 stands, 0 is a heap of fabric. On the
+/// way it folds over sideways, sinks, and wobbles.
+fn penguin(p: &Painter, base: Pos2, hh: f32, e: &Env, level: f32, rising: bool) {
     let u = hh / 50.0;
-    let lean = (e.t * 0.9).sin() * 0.03
+    let air = smooth(0.0, 1.0, level);
+    let limp = 1.0 - air;
+    // Fabric flutters while air moves in or out.
+    let moving = (level * (1.0 - level) * 4.0).clamp(0.0, 1.0);
+    let flutter = (e.t * if rising { 9.0 } else { 6.0 }).sin() * 0.05 * moving;
+    let lean = ((e.t * 0.9).sin() * 0.03
         + (e.t * 2.3).sin() * (e.wind.abs() / 50.0).min(1.0) * 0.06
-        + e.wind.signum() * (e.wind.abs() / 60.0).min(0.08);
-    let rot = |v: Vec2| -> Pos2 {
+        + e.wind.signum() * (e.wind.abs() / 60.0).min(0.08))
+        * air
+        + flutter;
+    // The body bends over by this angle at the top, and flattens.
+    let bend = 1.75 * limp;
+    let flat = 0.25 + 0.75 * smooth(0.0, 0.75, air);
+    // Point `v` of a part centred `at` units up, moved with that part.
+    let place = |at: f32, v: Vec2| -> Pos2 {
+        const TALL: f32 = 48.0;
+        let a = bend * at / TALL;
+        let (cx, cy) = if bend > 0.001 {
+            let rad = TALL / bend;
+            (rad * (1.0 - a.cos()), -rad * a.sin())
+        } else {
+            (0.0, -at)
+        };
+        let (s, c) = a.sin_cos();
+        let d = Vec2::new(v.x, v.y + at);
+        let w = Vec2::new(
+            cx - 6.0 * limp + d.x * c - d.y * s,
+            (cy + d.x * s + d.y * c) * flat,
+        );
         let (s, c) = lean.sin_cos();
-        base + Vec2::new(v.x * c - v.y * s, v.x * s + v.y * c) * u
+        base + Vec2::new(w.x * c - w.y * s, w.x * s + w.y * c) * u
     };
-    let oval = |cx: f32, cy: f32, rx: f32, ry: f32, col: Color32| {
+    const BODY: f32 = 21.0;
+    const HEAD: f32 = 37.0;
+    let oval = |at: f32, cx: f32, cy: f32, rx: f32, ry: f32, col: Color32| {
         let pts: Vec<Pos2> = (0..24)
             .map(|k| {
                 let a = k as f32 / 24.0 * TAU;
-                rot(Vec2::new(cx + a.cos() * rx, cy + a.sin() * ry))
+                place(at, Vec2::new(cx + a.cos() * rx, cy + a.sin() * ry))
             })
             .collect();
         p.add(Shape::convex_polygon(pts, col, Stroke::NONE));
+    };
+    let patch = |at: f32, pts: [(f32, f32); 3], col: Color32| {
+        p.add(Shape::convex_polygon(
+            pts.iter()
+                .map(|(x, y)| place(at, Vec2::new(*x, *y)))
+                .collect(),
+            col,
+            Stroke::NONE,
+        ));
     };
     let o = |c: u32| e.out(hex(c));
     // shadow and feet
     ellipse(
         p,
-        base + Vec2::new(0.0, 1.0 * u),
-        16.0 * u,
+        base + Vec2::new(7.0 * limp * u, 1.0 * u),
+        (16.0 + 9.0 * limp) * u,
         3.0 * u,
         rgba(0x000000, 60),
     );
-    ellipse(
-        p,
-        base + Vec2::new(-7.0 * u, -1.0 * u),
-        6.0 * u,
-        2.6 * u,
-        o(0xF29A1C),
-    );
-    ellipse(
-        p,
-        base + Vec2::new(7.0 * u, -1.0 * u),
-        6.0 * u,
-        2.6 * u,
-        o(0xF29A1C),
-    );
-    oval(0.0, -22.0, 14.0, 20.0, o(0x1E2026));
-    oval(0.0, -37.0, 11.0, 11.0, o(0x1E2026));
-    oval(0.0, -20.0, 10.5, 16.0, o(0xF2F2F2));
-    oval(0.0, -37.0, 7.5, 7.0, o(0xF2F2F2));
+    for x in [-7.0, 7.0] {
+        ellipse(
+            p,
+            base + Vec2::new((x - 5.0 * limp) * u, -1.0 * u),
+            6.0 * u,
+            (2.6 - 0.9 * limp) * u,
+            o(0xF29A1C),
+        );
+    }
+    oval(BODY, 0.0, -22.0, 14.0, 20.0, o(0x1E2026));
+    oval(HEAD, 0.0, -37.0, 11.0, 11.0, o(0x1E2026));
+    oval(BODY, 0.0, -20.0, 10.5, 16.0, o(0xF2F2F2));
+    oval(HEAD, 0.0, -37.0, 7.5, 7.0, o(0xF2F2F2));
     // eyes and beak
-    oval(-3.0, -39.0, 1.4, 1.8, o(0x111111));
-    oval(3.0, -39.0, 1.4, 1.8, o(0x111111));
-    p.add(Shape::convex_polygon(
-        vec![
-            rot(Vec2::new(-2.5, -35.0)),
-            rot(Vec2::new(2.5, -35.0)),
-            rot(Vec2::new(0.0, -31.0)),
-        ],
+    oval(HEAD, -3.0, -39.0, 1.4, 1.8, o(0x111111));
+    oval(HEAD, 3.0, -39.0, 1.4, 1.8, o(0x111111));
+    patch(
+        HEAD,
+        [(-2.5, -35.0), (2.5, -35.0), (0.0, -31.0)],
         o(0xF29A1C),
-        Stroke::NONE,
-    ));
+    );
     // bow tie
-    p.add(Shape::convex_polygon(
-        vec![
-            rot(Vec2::new(0.0, -28.0)),
-            rot(Vec2::new(-6.0, -31.0)),
-            rot(Vec2::new(-6.0, -25.0)),
-        ],
-        o(0xD62F27),
-        Stroke::NONE,
-    ));
-    p.add(Shape::convex_polygon(
-        vec![
-            rot(Vec2::new(0.0, -28.0)),
-            rot(Vec2::new(6.0, -31.0)),
-            rot(Vec2::new(6.0, -25.0)),
-        ],
-        o(0xD62F27),
-        Stroke::NONE,
-    ));
-    // arms: one waving, one resting
-    let wave = -2.2 + (e.t * 2.0).sin() * 0.35;
+    for x in [-6.0, 6.0] {
+        patch(HEAD, [(0.0, -28.0), (x, -31.0), (x, -25.0)], o(0xD62F27));
+    }
+    // creases in the slack fabric
+    if limp > 0.15 {
+        let col = rgba(0x000000, (90.0 * (limp - 0.15)) as u8);
+        for (x, y) in [(-6.0, -12.0), (1.0, -19.0), (6.0, -27.0)] {
+            p.line_segment(
+                [
+                    place(BODY, Vec2::new(x - 4.0, y + 3.0)),
+                    place(BODY, Vec2::new(x + 4.0, y - 3.0)),
+                ],
+                Stroke::new(1.2 * u, col),
+            );
+        }
+    }
+    // arms: one waving, one resting; both drop (outwards) as the air goes
+    let wave = (-2.2 + (e.t * 2.0).sin() * 0.35) * air - 4.1 * limp;
     let sh = Vec2::new(-12.0, -27.0);
     let hand = sh + Vec2::angled(wave) * 13.0;
-    p.line_segment([rot(sh), rot(hand)], Stroke::new(5.0 * u, o(0x1E2026)));
-    oval(hand.x, hand.y, 3.6, 3.6, o(0xD62F27));
+    let arm = Stroke::new((5.0 - 2.0 * limp) * u, o(0x1E2026));
+    p.line_segment([place(BODY, sh), place(BODY, hand)], arm);
+    oval(BODY, hand.x, hand.y, 3.6, 3.6, o(0xD62F27));
     let sh2 = Vec2::new(12.0, -25.0);
     let hand2 = sh2 + Vec2::new(4.0, 11.0);
-    p.line_segment([rot(sh2), rot(hand2)], Stroke::new(5.0 * u, o(0x1E2026)));
-    oval(hand2.x, hand2.y, 3.4, 3.4, o(0xD62F27));
+    p.line_segment([place(BODY, sh2), place(BODY, hand2)], arm);
+    oval(BODY, hand2.x, hand2.y, 3.4, 3.4, o(0xD62F27));
     // inflatable sheen
     oval(
+        BODY,
         -6.0,
         -30.0,
         2.0,
         7.0,
-        rgba(0xFFFFFF, (30.0 + 40.0 * e.day) as u8),
+        rgba(0xFFFFFF, ((30.0 + 40.0 * e.day) * air) as u8),
     );
 }
 
@@ -2027,4 +2253,138 @@ fn fireside(p: &Painter, r: Rect, e: &Env, u: f32) {
     p.rect_filled(rr(-276.0, 104.0, -234.0, 124.0), 4.0 * u, ins(0xE3D3B0));
 
     tree(p, q(100.0, 160.0), 118.0 * u, e, fire * 0.5, 500);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A place 7 hours behind UTC with sunrise at 7:20 and sunset at 16:40.
+    fn place() -> Forecast {
+        let days = ["19", "20", "23", "24", "25", "26", "27", "28"];
+        let list = |t: &str| -> String {
+            let v: Vec<String> = days.iter().map(|d| format!("\"2026-12-{d}{t}\"")).collect();
+            format!("[{}]", v.join(","))
+        };
+        let json = format!(
+            r#"{{"latitude":40,"longitude":-105,"timezone":"X","utc_offset_seconds":-25200,
+            "current_units":{{}},"current":{{"time":"2026-12-19T12:00"}},"hourly":{{"time":[]}},
+            "daily":{{"time":{},"sunrise":{},"sunset":{}}}}}"#,
+            list(""),
+            list("T07:20"),
+            list("T16:40")
+        );
+        serde_json::from_str(&json).unwrap()
+    }
+
+    /// Unix time of a local clock time in December 2026 at that place.
+    fn at(day: i64, h: i64, m: i64) -> f64 {
+        let days = util::days_from_civil(2026, 12, day);
+        (days * 86400 + h * 3600 + m * 60 + 25200) as f64
+    }
+
+    #[test]
+    fn lights_follow_the_sun() {
+        let f = place();
+        for (h, m, on) in [
+            (0, 0, true),
+            (8, 19, true),
+            (8, 21, false),
+            (12, 0, false),
+            (15, 39, false),
+            (15, 41, true),
+            (23, 59, true),
+        ] {
+            assert_eq!(lights_scheduled(&f, at(19, h, m)), on, "{h}:{m:02}");
+        }
+    }
+
+    #[test]
+    fn lights_stay_on_over_christmas() {
+        let f = place();
+        assert!(!lights_scheduled(&f, at(23, 12, 0)));
+        for d in 24..=26 {
+            for h in 0..24 {
+                assert!(lights_scheduled(&f, at(d, h, 30)), "Dec {d} {h}:30");
+            }
+        }
+        assert!(!lights_scheduled(&f, at(27, 12, 0)));
+    }
+
+    #[test]
+    fn switch_holds_until_the_next_change() {
+        let f = place();
+        // On at noon: until the lights would come on anyway.
+        let hold = flip_lights(&f, None, at(19, 12, 0));
+        assert!(hold.unwrap().on);
+        assert!(lights_now(&f, hold, at(19, 14, 0)));
+        assert!(!lights_now(&f, hold, at(20, 12, 0)), "back to the schedule");
+        // Using it again goes back to the schedule.
+        assert_eq!(flip_lights(&f, hold, at(19, 13, 0)), None);
+        // Off in the evening: dark all night, on again the next evening.
+        let hold = flip_lights(&f, None, at(19, 20, 0));
+        assert!(!lights_now(&f, hold, at(19, 23, 0)));
+        assert!(!lights_now(&f, hold, at(20, 6, 0)));
+        assert!(lights_now(&f, hold, at(20, 18, 0)));
+        // Off on Christmas Eve: off until the morning of the 27th is over.
+        let hold = flip_lights(&f, None, at(24, 12, 0));
+        assert!(!lights_now(&f, hold, at(26, 20, 0)));
+        assert!(!lights_now(&f, hold, at(27, 12, 0)));
+        assert!(lights_now(&f, hold, at(27, 18, 0)));
+    }
+
+    #[test]
+    fn hold_survives_the_config_file() {
+        let h = LightsHold {
+            on: false,
+            until: 1_798_000_000.0,
+        };
+        assert_eq!(LightsHold::parse(&h.encode()), Some(h));
+        assert_eq!(LightsHold::parse("maybe@5"), None);
+    }
+
+    #[test]
+    fn inflatable_fills_and_sinks_slowly() {
+        use std::time::Duration;
+        let t0 = Instant::now();
+        let sec = |s: f32| t0 + Duration::from_secs_f32(s);
+        let mut i = Inflatable::default();
+        i.step(false, false, t0);
+        assert_eq!(i.level, Some(0.0), "starts in the right state");
+        i.step(true, false, sec(INFLATE_SECS / 2.0));
+        assert!((i.level.unwrap() - 0.5).abs() < 0.01);
+        i.step(true, false, sec(INFLATE_SECS * 1.1));
+        assert_eq!(i.level, Some(1.0));
+        i.step(false, false, sec(INFLATE_SECS * 1.1 + DEFLATE_SECS / 2.0));
+        assert!((i.level.unwrap() - 0.5).abs() < 0.01);
+        i.step(false, true, sec(INFLATE_SECS * 1.1 + DEFLATE_SECS / 2.0));
+        assert_eq!(i.level, Some(0.0), "no animation with reduced motion");
+    }
+
+    /// Low on the lawn when empty, standing when full.
+    #[test]
+    fn inflatable_stands_and_lies() {
+        let ctx = eframe::egui::Context::default();
+        let mut e = Env::new(None, 1.0);
+        for day in [0.0, 1.0] {
+            e.day = day;
+            for k in 0..=10 {
+                let out = ctx.run(Default::default(), |ctx| {
+                    let p = ctx.debug_painter();
+                    penguin(&p, Pos2::new(100.0, 100.0), 50.0, &e, k as f32 / 10.0, true);
+                });
+                let b = out
+                    .shapes
+                    .iter()
+                    .map(|s| s.shape.visual_bounding_rect())
+                    .fold(Rect::NOTHING, |a, r| a.union(r));
+                assert!(b.is_finite());
+                if k == 0 {
+                    assert!(b.height() < 22.0, "flat when empty, not {}", b.height());
+                } else if k == 10 {
+                    assert!(b.height() > 45.0, "tall when full, not {}", b.height());
+                }
+            }
+        }
+    }
 }

@@ -75,6 +75,7 @@ pub fn lookup(key: &str) -> Option<(&'static str, &'static str)> {
         "eonet" => ("NASA EONET", "The Earth Observatory Natural Event Tracker: a free NASA service that gathers natural events reported by agencies worldwide (fire services, the Joint Typhoon Warning Center, the Smithsonian volcano programme and others) into one feed. Locations are approximate, and an event can appear hours or days after it starts."),
         "us_source" => ("US forecast source", "Open-Meteo blends the US models with other national weather services, looks 16 days ahead and includes the UV index. The National Weather Service forecast is written by the local US forecast office and shows conditions measured at the nearest station; it covers about 7 days and has no UV index. Places outside the US always use Open-Meteo."),
         "radar_time" => ("Radar time", "Move the slider to see earlier radar pictures, or press Play to run through the last two hours. Pictures are 10 minutes apart; the right end is the newest one."),
+        "yard_lights" => ("Yard lights", "They turn on by themselves an hour before sunset and off an hour after sunrise, and stay on all day from December 24 to 26. Use the switch to change them until the next time they would turn on or off."),
         "radar_opacity" => ("Radar opacity", "How solid the radar colours are drawn. Lower it to see city names, roads and borders through the rain and snow colours."),
         _ => return None,
     })
@@ -145,6 +146,12 @@ pub fn zone(rect: Rect, key: &'static str) {
     if enabled() && lookup(key).is_some() {
         ZONES.with(|z| z.borrow_mut().push((rect, key)));
     }
+}
+
+/// Forget the zones of a frame that has no tooltips of its own (the native
+/// look paints these parts off-screen).
+pub fn clear() {
+    ZONES.with(|z| z.borrow_mut().clear());
 }
 
 /// Register a zone clipped to the visible part of `ui` (for scroll areas).

@@ -305,6 +305,7 @@ mod tests {
                 3.0,
                 false,
                 Color32::TRANSPARENT,
+                None,
             );
             ui.painter().text(
                 r.center(),
@@ -394,6 +395,7 @@ mod bench {
                     t,
                     false,
                     Color32::TRANSPARENT,
+                    None,
                 );
             });
         }

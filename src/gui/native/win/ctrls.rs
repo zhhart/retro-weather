@@ -585,6 +585,7 @@ impl Controls for Ops {
         with_view(|v| {
             v.tables.remove(&h.hwnd);
             v.canvases.remove(&h.hwnd);
+            v.cursors.remove(&h.hwnd);
             v.bg.remove(&h.hwnd);
         });
         unsafe { DestroyWindow(h.hwnd as HWND) };
@@ -1491,7 +1492,9 @@ pub unsafe extern "system" fn canvas_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPA
             0
         }
         WM_SETCURSOR => {
-            let c = with_view(|v| v.cursor).unwrap_or(IDC_ARROW);
+            let c = with_view(|v| v.cursors.get(&(h as isize)).copied())
+                .flatten()
+                .unwrap_or(IDC_ARROW);
             SetCursor(LoadCursorW(null_mut(), c));
             1
         }

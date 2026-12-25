@@ -112,7 +112,7 @@ in its header opens them) or with `--theme cast-desktop`.
 scenes are available in the System look from November 1 to January 31):
 
 - Holiday Front Yard: a ranch house with lights along the eaves, lit shrubs and a waving
-  inflatable penguin
+  inflatable penguin, with a switch for the lights (see below)
 - Holiday Living Room: the tree beside the big front window, which looks out on the street
 - Holiday Fireside: a crackling fire with stockings, the tree, and a window onto the back yard
 
@@ -120,11 +120,18 @@ The scenes follow the selected location's real conditions and local time. The sk
 sunrise and sunset (dawn and dusk colours, the sun's position, stars and the moon in its actual
 phase), clouds follow cloud cover, and rain, drizzle, snow, sleet, fog and thunderstorm lightning
 follow the current weather code, drifting with the wind. Snow settles on roofs and lawns while it
-is snowing. Outdoor lights switch on around dusk; rooms are lit by daylight by day and by lamps,
+is snowing. Lights seen through the windows switch on around dusk; rooms are lit by daylight by day and by lamps,
 the tree and the fire at night. Ambient motion includes twinkling lights, the swaying penguin,
 flickering flames and rising embers, and swaying stockings and trees. The animation redraws at
 about 20 frames per second while the window is focused, 10 in the background and not at all
 while minimised; pick a non-holiday theme if you want the app completely idle between updates.
+
+**Yard lights.** In the Front Yard scene the Christmas lights turn on one hour before sunset and off
+one hour after sunrise, and stay on around the clock on December 24, 25 and 26 (all in the
+location's own time). The **Lights** switch in the corner of the scene turns them on or off by hand;
+that lasts until the next time they would have changed by themselves, also after a restart. The penguin
+runs on the same switch: it slowly inflates when the lights come on, and sinks into a heap on the lawn when
+they go off. Using the switch a second time goes back to the schedule.
 
 ![Holiday Front Yard at night](screenshots/holiday-front-yard-night.png)
 ![Holiday Living Room during snow](screenshots/holiday-living-room-snow.png)

@@ -1100,7 +1100,7 @@ impl Gui {
                     t0.elapsed()
                 );
             }
-            if id == CanvasId::Map {
+            if id != CanvasId::HourlyChart {
                 use eframe::egui::CursorIcon as C;
                 let name = match self.shell.canvas_cursor(id) {
                     C::Grab => "grab",
