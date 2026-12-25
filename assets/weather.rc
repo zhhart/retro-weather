@@ -2,8 +2,8 @@
 1 24 "weather.manifest"
 
 1 VERSIONINFO
-FILEVERSION 0,13,0,0
-PRODUCTVERSION 0,13,0,0
+FILEVERSION 0,14,0,0
+PRODUCTVERSION 0,14,0,0
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -13,8 +13,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Weather - forecasts, air quality and alerts"
       VALUE "ProductName", "Weather"
-      VALUE "FileVersion", "0.13.0"
-      VALUE "ProductVersion", "0.13.0"
+      VALUE "FileVersion", "0.14.0"
+      VALUE "ProductVersion", "0.14.0"
       VALUE "LegalCopyright", "MIT License. Weather data by Open-Meteo.com (CC BY 4.0)"
     END
   END
